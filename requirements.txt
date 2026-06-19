@@ -1,0 +1,16 @@
+torch
+torchvision
+torchaudio
+jupyter
+notebook
+numpy
+pandas
+matplotlib
+seaborn
+scikit-learn
+Pillow
+opencv-python
+tqdm
+segment-anything
+albumentations
+pycocotools
