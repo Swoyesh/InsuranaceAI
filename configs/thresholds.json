@@ -1,0 +1,13 @@
+{
+  "thresholds": {
+    "scratch": 0.32,
+    "dent": 0.41,
+    "crack": 0.51,
+    "lamp broken": 0.39,
+    "glass shatter": 0.22,
+    "tire flat": 0.47
+  },
+  "tuned_on": "C:\\Users\\swoye\\Documents\\insurance_damage_ai\\reports\\best_full_e30\\raw.npz",
+  "val_macro_f1_at_0.5": 0.8942171176669705,
+  "val_macro_f1_tuned": 0.8994680804947128
+}

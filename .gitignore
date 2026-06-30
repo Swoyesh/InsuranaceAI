@@ -31,6 +31,12 @@ data/*.tar
 data/*.tar.gz
 *.csv
 !requirements.txt
+# headline metrics CSV is small + reportable, keep it tracked
+!reports/**/per_class_metrics.csv
+
+# --- Cached eval outputs (large, regenerable) ---
+*.npz
+reports/**/raw.npz
 
 # --- Model checkpoints / outputs ---
 checkpoints/

@@ -8,15 +8,11 @@ class DamageClassifier(nn.Module):
     def __init__(self, num_classes: int = 6, pretrained: bool = True):
         super().__init__()
         weights = tvm.ResNet50_Weights.IMAGENET1K_V2 if pretrained else None
-        backbone = tvm.resnet50(weights=weights)
-        in_feats = backbone.fc.in_features
-        backbone.fc = nn.Identity()
-        self.backbone = backbone
-        self.head = nn.Linear(in_feats, num_classes)
+        self.backbone = tvm.resnet50(weights=weights)
+        self.backbone.fc = nn.Linear(self.backbone.fc.in_features, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        feats = self.backbone(x)
-        return self.head(feats)
+        return self.backbone(x)
 
 
 class FocalBCELoss(nn.Module):
