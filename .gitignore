@@ -32,8 +32,9 @@ data/*.tar
 data/*.tar.gz
 *.csv
 !requirements.txt
-# headline metrics CSV is small + reportable, keep it tracked
-!reports/**/per_class_metrics.csv
+configs/thresholds.json
+reports/best_full_e30/per_class_metrics.csv
+reports/best_full_e30_test/per_class_metrics.csv
 
 # --- Cached eval outputs (large, regenerable) ---
 *.npz
