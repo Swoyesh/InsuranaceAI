@@ -1,0 +1,14 @@
+# CarDD dataset for YOLOv8-seg. Class order matches Stage 1 (src/data/cardd_dataset.py CLASSES).
+# `path` is relative to this yaml file's parent. Override on Colab with `data=/content/.../cardd.yaml`.
+path: cardd_yolo
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: scratch
+  1: dent
+  2: crack
+  3: lamp broken
+  4: glass shatter
+  5: tire flat

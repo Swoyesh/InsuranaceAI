@@ -24,6 +24,7 @@ ipython_config.py
 
 # --- Data (too big for git) ---
 data/cardd/
+data/cardd_yolo/
 data/stanford_cars/
 data/processed/
 data/*.zip

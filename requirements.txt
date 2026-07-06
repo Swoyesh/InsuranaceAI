@@ -14,3 +14,4 @@ tqdm
 segment-anything
 albumentations
 pycocotools
+ultralytics
