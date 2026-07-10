@@ -1,12 +1,15 @@
 """Offline calibration for Stage 3 severity v1.
 
 For each CarDD training image:
-  - Run COCO-pretrained YOLOv8n-seg to get a car-body mask (union of car/truck/bus detections).
+  - Run COCO-pretrained YOLOv8-seg to get a car-body mask (union of car/truck/bus detections).
   - Load ground-truth damage polygons from the COCO annotation file.
-  - For each damage instance, compute damage_area_px / car_area_px, group by class.
+  - For each damage instance:
+      * Always compute damage_area_px / image_area_px  (image_area denominator).
+      * If car detected, also compute damage_area_px / car_area_px (car_area denominator).
 
-Output: per-class 25/50/75 percentile of damage/car ratios → configs/severity_percentiles.json.
-Used at inference time by scripts/severity_v1.py to bucket each detected instance to severity 1-4.
+Output: two per-class percentile tables (car_area + image_area) → configs/severity_percentiles.json.
+Used at inference by scripts/severity_v1.py: pick car_area table when a car is detected in the
+input image; otherwise pick image_area table. Removes the null-severity fallback path.
 """
 
 import argparse
@@ -67,6 +70,25 @@ def car_mask_area(img_bgr, coco_yolo):
     return int(union.sum())
 
 
+def build_percentiles(ratios_by_class, min_samples):
+    out = {}
+    for cls in CLASSES:
+        vals = ratios_by_class.get(cls, [])
+        n = len(vals)
+        if 0 < n < min_samples:
+            print(f"  WARN: {cls} has only {n} samples (< {min_samples})")
+        arr = np.array(vals, dtype=np.float64)
+        out[cls] = {
+            "n": n,
+            "p25": float(np.percentile(arr, 25)) if n else None,
+            "p50": float(np.percentile(arr, 50)) if n else None,
+            "p75": float(np.percentile(arr, 75)) if n else None,
+            "min": float(arr.min()) if n else None,
+            "max": float(arr.max()) if n else None,
+        }
+    return out
+
+
 def main():
     args = parse_args()
     data_root = Path(args.data_root)
@@ -76,9 +98,10 @@ def main():
     print(f"loading COCO YOLO: {args.coco_yolo}")
     coco_yolo = YOLO(args.coco_yolo)
 
-    ratios_by_class = defaultdict(list)
-    skipped_no_car = 0
+    car_ratios_by_class = defaultdict(list)
+    image_ratios_by_class = defaultdict(list)
     skipped_read = 0
+    no_car_imgs = 0
     processed_imgs = 0
 
     for split in args.splits:
@@ -101,50 +124,43 @@ def main():
                 skipped_read += 1
                 continue
             H, W = img_bgr.shape[:2]
+            img_area = H * W
 
             car_area = car_mask_area(img_bgr, coco_yolo)
-            if car_area == 0:
-                skipped_no_car += 1
-                continue
+            has_car = car_area > 0
+            if not has_car:
+                no_car_imgs += 1
 
             for a in anns_by_img.get(img_id, []):
                 class_name = cat_id_to_name[a["category_id"]]
                 dmg_area = polygon_area_px(a.get("segmentation") or [], H, W)
                 if dmg_area == 0:
                     continue
-                ratio = min(dmg_area / car_area, 1.0)
-                ratios_by_class[class_name].append(ratio)
+                image_ratios_by_class[class_name].append(min(dmg_area / img_area, 1.0))
+                if has_car:
+                    car_ratios_by_class[class_name].append(min(dmg_area / car_area, 1.0))
 
             processed_imgs += 1
 
     print(f"\nprocessed {processed_imgs} images "
-          f"({skipped_read} unreadable, {skipped_no_car} with no car detected)")
+          f"({skipped_read} unreadable, {no_car_imgs} with no car detected)")
 
-    out = {}
-    for cls in CLASSES:
-        vals = ratios_by_class.get(cls, [])
-        n = len(vals)
-        if n < args.min_samples:
-            print(f"  WARN: {cls} has only {n} samples (< {args.min_samples})")
-        arr = np.array(vals, dtype=np.float64)
-        out[cls] = {
-            "n": n,
-            "p25": float(np.percentile(arr, 25)) if n else None,
-            "p50": float(np.percentile(arr, 50)) if n else None,
-            "p75": float(np.percentile(arr, 75)) if n else None,
-            "min": float(arr.min()) if n else None,
-            "max": float(arr.max()) if n else None,
-        }
+    out = {
+        "car_area": build_percentiles(car_ratios_by_class, args.min_samples),
+        "image_area": build_percentiles(image_ratios_by_class, args.min_samples),
+    }
 
     with open(out_path, "w") as f:
         json.dump(out, f, indent=2)
 
     print(f"\nwrote {out_path}")
-    for cls in CLASSES:
-        p = out[cls]
-        if p["n"]:
-            print(f"  {cls:14s} n={p['n']:4d}  "
-                  f"p25={p['p25']:.4f}  p50={p['p50']:.4f}  p75={p['p75']:.4f}")
+    for denom in ("car_area", "image_area"):
+        print(f"\n[{denom}]")
+        for cls in CLASSES:
+            p = out[denom][cls]
+            if p["n"]:
+                print(f"  {cls:14s} n={p['n']:4d}  "
+                      f"p25={p['p25']:.4f}  p50={p['p50']:.4f}  p75={p['p75']:.4f}")
 
 
 if __name__ == "__main__":

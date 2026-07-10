@@ -103,29 +103,28 @@ def main():
             continue
 
         car_area = car_mask_area(img_bgr, coco_yolo)
-        fallback_used = car_area == 0
+        H, W = img_bgr.shape[:2]
+        img_area = H * W
+        use_car = car_area > 0
+        denominator_area = car_area if use_car else img_area
+        percentile_set = percentiles["car_area"] if use_car else percentiles["image_area"]
 
         for inst in data["instances"]:
-            if fallback_used:
-                inst["damage_car_frac"] = None
-                inst["severity"] = None
-                severity_hist[None] += 1
-            else:
-                frac = min(inst["mask_area_px"] / car_area, 1.0)
-                cls = inst["yolo_class"]
-                sev = bucket(frac, percentiles.get(cls, {"n": 0, "p25": None}))
-                inst["damage_car_frac"] = round(frac, 6)
-                inst["severity"] = sev
-                severity_hist[sev] += 1
+            frac = min(inst["mask_area_px"] / denominator_area, 1.0)
+            cls = inst["yolo_class"]
+            sev = bucket(frac, percentile_set.get(cls, {"n": 0, "p25": None}))
+            inst["damage_frac"] = round(frac, 6)
+            inst["severity"] = sev
+            severity_hist[sev] += 1
 
         data["car_area_px"] = car_area
-        data["severity_denominator"] = "none (car not detected)" if fallback_used else "car_area"
+        data["severity_denominator"] = "car_area" if use_car else "image_area"
 
         out_path = out_dir / jp.name
         with open(out_path, "w") as f:
             json.dump(data, f, indent=2)
 
-        tag = " [FALLBACK]" if fallback_used else ""
+        tag = "" if use_car else " [IMAGE_AREA]"
         sevs = [i["severity"] for i in data["instances"]]
         print(f"  {jp.name}: car_area={car_area}px  severities={sevs}{tag}")
 
