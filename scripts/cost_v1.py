@@ -1,4 +1,4 @@
-"""Stage 4 cost v1 — post-processing pass on severity_v1.py output.
+"""Stage 5 cost v1 — post-processing pass on severity_v1.py output.
 
 For each pipeline JSON in the given directory:
   - Load rates from configs/cost_rates.json
@@ -21,13 +21,20 @@ sys.path.insert(0, str(REPO_ROOT))
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--json-dir", default="outputs/pipeline_demo",
-                   help="directory of *_instances.json from severity_v1.py")
+    p.add_argument(
+        "--json-dir",
+        default="outputs/pipeline_demo",
+        help="directory of *_instances.json from severity_v1.py",
+    )
     p.add_argument("--rates", default="configs/cost_rates.json")
-    p.add_argument("--region", default="us_average",
-                   help="key into region_multipliers in the rates config")
-    p.add_argument("--out-dir", default=None,
-                   help="if omitted, JSON files are updated in place")
+    p.add_argument(
+        "--region",
+        default="us_average",
+        help="key into region_multipliers in the rates config",
+    )
+    p.add_argument(
+        "--out-dir", default=None, help="if omitted, JSON files are updated in place"
+    )
     return p.parse_args()
 
 
@@ -38,7 +45,9 @@ def compute_inflation_factor(as_of_date, today, annual_pct):
 
 def build_rate_table(cfg, region, today):
     as_of = dt.date.fromisoformat(cfg["as_of_date"])
-    inflation_factor = compute_inflation_factor(as_of, today, cfg["inflation_annual_pct"])
+    inflation_factor = compute_inflation_factor(
+        as_of, today, cfg["inflation_annual_pct"]
+    )
     region_factor = cfg["region_multipliers"][region]
     total_factor = inflation_factor * region_factor
 
@@ -85,11 +94,15 @@ def main():
         cfg = json.load(f)
 
     today = dt.date.today()
-    adjusted_base, sev_multipliers, cost_meta = build_rate_table(cfg, args.region, today)
+    adjusted_base, sev_multipliers, cost_meta = build_rate_table(
+        cfg, args.region, today
+    )
 
     json_files = sorted(json_dir.glob("*_instances.json"))
     print(f"found {len(json_files)} pipeline JSON files")
-    print(f"inflation_factor={cost_meta['inflation_factor']}  region={args.region} ({cost_meta['region_factor']})  total_factor={cost_meta['total_factor']}\n")
+    print(
+        f"inflation_factor={cost_meta['inflation_factor']}  region={args.region} ({cost_meta['region_factor']})  total_factor={cost_meta['total_factor']}\n"
+    )
 
     for jp in json_files:
         with open(jp) as f:
@@ -116,7 +129,9 @@ def main():
 
         flag = " [UNCERTAIN]" if image_uncertain else ""
         n = data["instance_count"]
-        print(f"  {jp.name}: {n} instances -> ${data['total_estimated_cost_usd']:,.2f}{flag}")
+        print(
+            f"  {jp.name}: {n} instances -> ${data['total_estimated_cost_usd']:,.2f}{flag}"
+        )
 
 
 if __name__ == "__main__":
