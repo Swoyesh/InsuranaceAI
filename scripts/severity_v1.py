@@ -30,7 +30,7 @@ def parse_args():
     p.add_argument("--image-dir", default="outputs/pipeline_demo/inputs",
                    help="directory containing the original input images")
     p.add_argument("--percentiles", default="configs/severity_percentiles.json")
-    p.add_argument("--coco-yolo", default="yolov8n-seg.pt")
+    p.add_argument("--coco-yolo", default="yolov8s-seg.pt")
     p.add_argument("--out-dir", default=None,
                    help="if omitted, JSON files are updated in place")
     return p.parse_args()

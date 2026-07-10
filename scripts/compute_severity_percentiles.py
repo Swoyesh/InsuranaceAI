@@ -32,7 +32,7 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--data-root", default="data/cardd/CarDD_release/CarDD_COCO")
     p.add_argument("--splits", nargs="+", default=["train", "val"])
-    p.add_argument("--coco-yolo", default="yolov8n-seg.pt",
+    p.add_argument("--coco-yolo", default="yolov8s-seg.pt",
                    help="COCO-pretrained YOLOv8-seg checkpoint (auto-downloaded on first use)")
     p.add_argument("--out", default="configs/severity_percentiles.json")
     p.add_argument("--min-samples", type=int, default=30,
