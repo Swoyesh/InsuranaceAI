@@ -33,6 +33,7 @@ data/*.tar.gz
 *.csv
 !requirements.txt
 configs/thresholds.json
+configs/cpi_cache.json
 reports/best_full_e30/per_class_metrics.csv
 reports/best_full_e30_test/per_class_metrics.csv
 

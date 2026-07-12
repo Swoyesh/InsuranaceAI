@@ -18,6 +18,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from src.cost.cpi import get_class_multipliers
+
 
 def parse_args():
     p = argparse.ArgumentParser()
@@ -38,34 +40,34 @@ def parse_args():
     return p.parse_args()
 
 
-def compute_inflation_factor(as_of_date, today, annual_pct):
-    years = (today - as_of_date).days / 365.25
-    return (1.0 + annual_pct / 100.0) ** years
-
-
 def build_rate_table(cfg, region, today):
     as_of = dt.date.fromisoformat(cfg["as_of_date"])
-    inflation_factor = compute_inflation_factor(
-        as_of, today, cfg["inflation_annual_pct"]
-    )
     region_factor = cfg["region_multipliers"][region]
-    total_factor = inflation_factor * region_factor
+    class_multipliers = get_class_multipliers(
+        as_of, today, cfg["class_to_fred_series"], cfg["inflation_annual_pct"]
+    )
 
-    adjusted_base = {
-        cls: round(rate * total_factor, 2)
-        for cls, rate in cfg["base_rates_usd"].items()
-    }
+    adjusted_base = {}
+    class_inflation = {}
+    for cls, base_rate in cfg["base_rates_usd"].items():
+        mult, source, m = class_multipliers[cls]
+        class_total = mult * region_factor
+        adjusted_base[cls] = round(base_rate * class_total, 2)
+        class_inflation[cls] = {
+            "inflation_source": source,
+            "inflation_factor": round(mult, 4),
+            "total_factor": round(class_total, 4),
+            "meta": m,
+        }
 
     meta = {
-        "inflation_source": "hardcoded",
-        "inflation_annual_pct": cfg["inflation_annual_pct"],
+        "fallback_annual_pct": cfg["inflation_annual_pct"],
         "as_of_date": cfg["as_of_date"],
         "computed_on": today.isoformat(),
         "years_elapsed": round((today - as_of).days / 365.25, 3),
-        "inflation_factor": round(inflation_factor, 4),
         "region": region,
         "region_factor": region_factor,
-        "total_factor": round(total_factor, 4),
+        "class_inflation": class_inflation,
         "adjusted_base_rates_usd": adjusted_base,
     }
     return adjusted_base, cfg["severity_multipliers"], meta
@@ -100,9 +102,13 @@ def main():
 
     json_files = sorted(json_dir.glob("*_instances.json"))
     print(f"found {len(json_files)} pipeline JSON files")
-    print(
-        f"inflation_factor={cost_meta['inflation_factor']}  region={args.region} ({cost_meta['region_factor']})  total_factor={cost_meta['total_factor']}\n"
-    )
+    print(f"region={args.region} ({cost_meta['region_factor']})  per-class inflation:")
+    for cls, ci in cost_meta["class_inflation"].items():
+        series_id = ci["meta"].get("series_id", "-")
+        print(
+            f"  {cls:14s} factor={ci['inflation_factor']} [{ci['inflation_source']}] series={series_id}"
+        )
+    print()
 
     for jp in json_files:
         with open(jp) as f:

@@ -2,7 +2,7 @@
   "as_of_date": "2026-01-01",
   "currency": "USD",
   "inflation_annual_pct": 3.2,
-  "source_notes": "Base rates are rough US body-shop medians (2026). Refine with insurer or shop data before production use.",
+  "source_notes": "Base rates are rough US body-shop medians (2026). Per-class inflation via FRED subseries: CUSR0000SETD (motor vehicle services) for body/lamp/glass damage, CUSR0000SETC (motor vehicle parts and equipment) for tire flat. Refine with insurer or shop data before production use.",
   "base_rates_usd": {
     "scratch": 250,
     "dent": 500,
@@ -22,5 +22,13 @@
     "us_average": 1.0,
     "urban_high": 1.35,
     "rural_low": 0.85
+  },
+  "class_to_fred_series": {
+    "scratch": "CUSR0000SETD",
+    "dent": "CUSR0000SETD",
+    "crack": "CUSR0000SETD",
+    "lamp broken": "CUSR0000SETD",
+    "glass shatter": "CUSR0000SETD",
+    "tire flat": "CUSR0000SETC"
   }
 }
