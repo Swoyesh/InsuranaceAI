@@ -1,4 +1,4 @@
-"""Stage 5 cost v1 — post-processing pass on severity_v1.py output.
+"""Stage 5 cost v1.3 — post-processing pass on severity_v1.py output.
 
 For each pipeline JSON in the given directory:
   - Load rates from configs/cost_rates.json
@@ -6,6 +6,7 @@ For each pipeline JSON in the given directory:
   - Apply region multiplier
   - For each instance, compute estimated_cost_usd = base_rate[class] * severity_multiplier[severity] * inflation_factor * region_factor
   - Aggregate total_estimated_cost_usd per image
+  - v1.3: attach ±k confidence band scaled by pipeline uncertainty signals
   - Write JSON back in place (or to --out-dir), with a cost_meta block documenting sources
 """
 
@@ -86,6 +87,57 @@ def cost_for_instance(inst, adjusted_base, sev_multipliers):
     return round(base * mult, 2), sev is None
 
 
+def compute_uncertainty_k(data, cost_meta):
+    """k in [0.05, 0.40]. Bands = total * (1 ± k)."""
+    instances = data.get("instances", [])
+    n = len(instances)
+    if n == 0:
+        return 0.05, {"k_final": 0.05, "note": "no instances"}
+
+    frac_image_area = 1.0 if data.get("severity_denominator") == "image_area" else 0.0
+
+    probs = [inst.get("stage1_prob", 1.0) for inst in instances]
+    avg_prob = sum(probs) / len(probs)
+
+    def _disagrees(inst):
+        s, y = inst.get("stage1_class"), inst.get("yolo_class")
+        return s is not None and y is not None and s != y
+
+    disagree_rate = sum(_disagrees(i) for i in instances) / n
+
+    class_infl = cost_meta.get("class_inflation", {})
+    non_live = sum(
+        1
+        for inst in instances
+        if class_infl.get(inst.get("yolo_class"), {}).get("inflation_source")
+        != "fred_live"
+    )
+    non_live_rate = non_live / n
+
+    k_raw = (
+        0.05
+        + 0.15 * frac_image_area
+        + 0.10 * (1.0 - avg_prob)
+        + 0.10 * disagree_rate
+        + 0.05 * non_live_rate
+    )
+    k = min(k_raw, 0.40)
+
+    breakdown = {
+        "k_final": round(k, 4),
+        "k_raw": round(k_raw, 4),
+        "capped_at": 0.40,
+        "terms": {
+            "baseline": 0.05,
+            "image_area_fraction": round(frac_image_area, 4),
+            "avg_stage1_uncertainty": round(1.0 - avg_prob, 4),
+            "yolo_stage1_disagreement_rate": round(disagree_rate, 4),
+            "non_fred_live_inflation_rate": round(non_live_rate, 4),
+        },
+    }
+    return k, breakdown
+
+
 def main():
     args = parse_args()
     json_dir = Path(args.json_dir)
@@ -129,6 +181,11 @@ def main():
         data["cost_uncertain"] = image_uncertain
         data["cost_meta"] = cost_meta
 
+        k, uncertainty = compute_uncertainty_k(data, cost_meta)
+        data["total_cost_low_usd"] = round(image_total * (1 - k), 2)
+        data["total_cost_high_usd"] = round(image_total * (1 + k), 2)
+        data["cost_uncertainty"] = uncertainty
+
         out_path = out_dir / jp.name
         with open(out_path, "w") as f:
             json.dump(data, f, indent=2)
@@ -136,7 +193,8 @@ def main():
         flag = " [UNCERTAIN]" if image_uncertain else ""
         n = data["instance_count"]
         print(
-            f"  {jp.name}: {n} instances -> ${data['total_estimated_cost_usd']:,.2f}{flag}"
+            f"  {jp.name}: {n} instances -> ${data['total_estimated_cost_usd']:,.2f} "
+            f"(±{k*100:.1f}%: ${data['total_cost_low_usd']:,.2f} - ${data['total_cost_high_usd']:,.2f}){flag}"
         )
 
 
