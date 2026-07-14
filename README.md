@@ -1,11 +1,13 @@
 # Auto Insurance Damage AI
 
-Two-stage computer vision pipeline that turns a photo of a damaged car into per-instance damage segments with a cross-validated damage type label.
+Multi-stage computer vision pipeline that turns a photo of a damaged car into per-instance damage segments, a cross-validated damage type label, a class-normalized severity bucket, and a USD cost estimate with a confidence-scaled uncertainty band.
 
-**Week 1 status (Jul 6, 2026):** Stage 1 (damage classifier) + Stage 2 (instance segmentation) both trained on CarDD, both evaluated on the held-out test split, and chained end-to-end into a single script that emits an overlay image + a structured JSON per input photo.
+**Status (Jul 13, 2026):** Stages 1, 2, 3, and 5 shipped end-to-end. Stage 4 (multi-view fusion) and Stage 6 (fraud head) planned.
 
 - **Stage 1 — Multi-label damage classifier.** ResNet50, 6 sigmoid heads, focal BCE (γ=2). **Test macro-F1 = 0.862** on 374 held-out images.
 - **Stage 2 — Instance segmentation.** YOLOv8n-seg, 50 epochs on Colab T4. **Test mask mAP50-95 = 0.536**, box mAP50-95 = 0.559.
+- **Stage 3 — Severity (v1.2).** Class-normalized size percentiles with dual calibration (`car_area` + `image_area`). Null-severity fallback eliminated.
+- **Stage 5 — Cost estimator (v1.3).** Config-driven base rates × severity × per-class FRED inflation × region, with a `[low, high]` band scaled by a pipeline-confidence heuristic.
 - **Stage 1+2 integration.** YOLO produces masks + boxes → each crop is fed through Stage 1 → agreement rate reported as a triage signal.
 
 ## Pipeline demo
@@ -104,6 +106,143 @@ I'm keeping Stage 1 in the pipeline anyway for three reasons:
 
 Framing this as **"verification / second opinion"** rather than **"authoritative reclassification"** is the correct read of what the pipeline does.
 
+## Stage 3 — Severity (v1.2)
+
+**Problem:** "How bad is this dent?" isn't answered by class or mask area alone. A large scratch on a small photo and a small scratch on a wide shot both have the same pixel count but very different real-world severity.
+
+**Approach:** class-normalized size percentiles. For each damage class, calibrate the empirical distribution of `damage_area / reference_area` across the full training set, then bucket each new instance into severity 1–4 by where it lands in that class's own distribution (p25 / p50 / p75 / p95 splits).
+
+**The dual-percentile fix (v1.2).** v1.0 used `damage_area / car_area`, with a COCO-pretrained YOLO to find the car. Clean when a car is detected, but roughly half of CarDD test images fail COCO car detection (tight crops, close-ups, night shots). Those instances got a `[FALLBACK]` null severity — which then leaked into the cost estimator as an authoritative-looking 1.0× default.
+
+v1.2 calibrates **two** independent percentile sets in one pass:
+- `car_area` percentiles — used when a car is detected
+- `image_area` percentiles — used when it isn't
+
+Both are stored side-by-side in `configs/severity_percentiles.json`. Every instance now gets a real severity from *some* distribution, with the `severity_denominator` field tagging which regime it used. **Null severities on the 5-image demo dropped from 5/22 → 0/22.**
+
+The reusable idea here is **tagged dual-calibration**, not "add a fallback". When a bimodal input distribution can't be unified, calibrate against both modes separately and record which one fired. Downstream stages read the tag and know what to trust — the tag is what makes the cost estimator's uncertainty band possible (see Stage 5).
+
+**Calibration N (training set):**
+
+| class          | n (car_area) | n (image_area) |
+| -------------- | -----------: | -------------: |
+| scratch        | 1,682        | 3,288          |
+| dent           | 1,381        | 2,307          |
+| crack          |   437        |   828          |
+| lamp broken    |   355        |   635          |
+| glass shatter  |   350        |   610          |
+| tire flat      |   219        |   287          |
+
+`image_area` sees ~2× the samples because it doesn't filter out no-car images. Image-area percentiles run systematically lower than car-area (background pixels inflate the denominator), which is expected — the two axes calibrate on their own scale.
+
+## Stage 5 — Cost estimator (v1.3)
+
+Per-instance USD estimate plus a confidence-scaled uncertainty band. All rates and adjustments live in `configs/cost_rates.json`, so retuning is a config change, not a code change.
+
+**Formula per instance:**
+```
+cost = base_rate[class] × severity_multiplier[severity] × class_inflation_factor × region_factor
+```
+
+Aggregated to a per-image `total_estimated_cost_usd`, then wrapped in a `[low, high]` band (v1.3).
+
+### Per-class inflation via FRED
+
+Body-repair cost moves for two very different reasons: labor rates (services) and parts prices (commodities). CPI headline conflates them, so this stage pulls **two** FRED series and maps each damage class to the right one:
+
+- `CUSR0000SETD` — Motor Vehicle Services (labor-driven). Applies to scratch, dent, crack, lamp broken, glass shatter.
+- `CUSR0000SETC` — Motor Vehicle Parts and Equipment (commodity-driven). Applies to tire flat.
+
+**Empirical Jan → May 2026:** services inflated **2.77%**, parts **0.17%**. Labor-heavy classes get marked up ~2.8% off their 2026-01-01 base rate; tires basically don't. That's real economic signal, not a hardcoded constant.
+
+**3-tier fallback chain** — never crashes on FRED downtime:
+
+1. `fred_live` — live API call succeeds → cache to disk (30-day TTL)
+2. `fred_cache` — API fails or already fetched today → use cached value
+3. `hardcoded_fallback` — no cache and no network → compound the config's `inflation_annual_pct` (default 3.2%)
+
+Each fallback is independent per series, so a broken series ID only degrades its own classes — the rest keep running live. Every image records which tier fired per class in `cost_meta.class_inflation[cls].inflation_source`. Auditable end-to-end.
+
+### Uncertainty band (v1.3)
+
+Costs are wrapped in a `[low, high]` window scaled by a confidence factor `k`:
+
+```
+k = 0.05                                      # baseline (always some uncertainty)
+  + 0.15 × frac_instances_using_image_area    # framing-regime penalty
+  + 0.10 × (1 − avg_stage1_prob)              # low-confidence classifier
+  + 0.10 × yolo_stage1_disagreement_rate      # cross-stage disagreement
+  + 0.05 × frac_non_fred_live_inflation       # stale inflation source
+                                              # capped at 0.40
+```
+
+Each term maps to a signal already tracked in the pipeline JSON. Nothing invented — it's a heuristic weighted by which uncertainty sources matter most for this domain. The cap is there because past ±40% the band stops carrying information; the right response at that point is a human review flag, not a wider dollar range.
+
+**5-image demo (Jul 13, cache tier active):**
+
+| image  | instances | total   | ±k    | main driver                      |
+| ------ | --------: | ------: | ----: | -------------------------------- |
+| 000090 |         1 |   $822  | 10.1% | tightest (high conf, agreement)  |
+| 000237 |         4 | $2,952  | 12.0% | low disagreement, high conf      |
+| 000042 |         7 | $3,237  | 17.1% | moderate disagreement            |
+| 000044 |         5 | $2,312  | 23.1% | high disagreement rate           |
+| 000550 |         5 | $1,542  | 34.8% | image_area + 3/5 disagreements   |
+
+000550 is widest because three signals compound: image_area denominator (+0.15), 3/5 YOLO/Stage-1 class disagreements (+0.06), and low average Stage 1 confidence (+~0.04). It doesn't hit the 0.40 cap — meaning the pipeline is genuinely uncertain but not "flag for human" uncertain.
+
+Every image on this demo run picked up a flat `+0.05` because inflation was served from the cache, not live FRED. That's intentional: a cached CPI is stale-by-definition, and the model is a little less confident using it. Rerun with `configs/cpi_cache.json` deleted and every k drops by 0.05.
+
+### Sample instance JSON
+
+```json
+{
+  "image": "000090.jpg",
+  "instance_count": 1,
+  "stage1_top1_agreement": "1/1",
+  "instances": [{
+    "yolo_class": "glass shatter",
+    "yolo_conf": 0.9252,
+    "stage1_class": "glass shatter",
+    "stage1_prob": 0.9917,
+    "mask_area_px": 254663,
+    "damage_frac": 0.4605,
+    "severity": 2,
+    "estimated_cost_usd": 822.19
+  }],
+  "severity_denominator": "car_area",
+  "total_estimated_cost_usd": 822.19,
+  "total_cost_low_usd": 739.29,
+  "total_cost_high_usd": 905.09,
+  "cost_uncertainty": {
+    "k_final": 0.1008,
+    "k_raw": 0.1008,
+    "capped_at": 0.40,
+    "terms": {
+      "baseline": 0.05,
+      "image_area_fraction": 0.0,
+      "avg_stage1_uncertainty": 0.0083,
+      "yolo_stage1_disagreement_rate": 0.0,
+      "non_fred_live_inflation_rate": 1.0
+    }
+  },
+  "cost_meta": {
+    "class_inflation": {
+      "glass shatter": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "latest_cpi": 452.383,
+          "latest_cpi_date": "2026-05-01"
+        }
+      }
+    }
+  }
+}
+```
+
+Every field is auditable: which YOLO class fired, what Stage 1 thought, which denominator regime the severity used, which FRED series priced the inflation, and which of the five terms drove k.
+
 ## Repo structure
 
 ```
@@ -114,7 +253,10 @@ Framing this as **"verification / second opinion"** rather than **"authoritative
 │   ├── best_full_e30.pt             # Stage 1 checkpoint
 │   └── yolov8n_seg_e50_best.pt      # Stage 2 checkpoint
 ├── configs/
-│   └── thresholds.json              # Tuned per-class thresholds (ablation)
+│   ├── thresholds.json              # Tuned per-class thresholds (ablation)
+│   ├── severity_percentiles.json    # Stage 3 dual-percentile calibration
+│   ├── cost_rates.json              # Stage 5 base rates + FRED series map
+│   └── cpi_cache.json               # (gitignored) FRED CPI cache, 30-day TTL
 ├── data/
 │   └── cardd.yaml                   # YOLO dataset config (tracked)
 ├── docs/screenshots/                # README overlays
@@ -126,15 +268,19 @@ Framing this as **"verification / second opinion"** rather than **"authoritative
 │   └── best_full_e30_test/          # Stage 1 test eval artifacts
 ├── runs/segment/val-2/              # (gitignored) Stage 2 test eval plots
 ├── scripts/
-│   ├── coco_to_yolo_seg.py          # CarDD COCO polygons → YOLO seg .txt
-│   ├── link_yolo_images.py          # images/ dir junction for YOLO layout
-│   ├── train_classifier.py          # Stage 1 training (local; Colab notebook is authoritative)
-│   ├── eval.py                      # Stage 1 val/test eval + artifacts
-│   ├── tune_thresholds.py           # Per-class threshold sweep (ablation)
-│   └── pipeline_end_to_end.py       # Stage 1+2 chained inference
+│   ├── coco_to_yolo_seg.py                 # CarDD COCO polygons → YOLO seg .txt
+│   ├── link_yolo_images.py                 # images/ dir junction for YOLO layout
+│   ├── train_classifier.py                 # Stage 1 training (local; Colab notebook is authoritative)
+│   ├── eval.py                             # Stage 1 val/test eval + artifacts
+│   ├── tune_thresholds.py                  # Per-class threshold sweep (ablation)
+│   ├── pipeline_end_to_end.py              # Stage 1+2 chained inference
+│   ├── compute_severity_percentiles.py     # Stage 3 dual calibration (car + image area)
+│   ├── severity_v1.py                      # Stage 3 percentile → severity bucketing
+│   └── cost_v1.py                          # Stage 5 cost estimator + uncertainty band
 └── src/
     ├── data/cardd_dataset.py        # Dataset, letterbox, CLASSES
-    └── models/damage_classifier.py  # ResNet50 + 6-way sigmoid head
+    ├── models/damage_classifier.py  # ResNet50 + 6-way sigmoid head
+    └── cost/cpi.py                  # FRED per-class CPI fetch + 3-tier fallback
 ```
 
 ## Reproduce
@@ -180,14 +326,15 @@ python scripts/pipeline_end_to_end.py --image outputs/pipeline_demo/inputs
 - **Nano over small.** CarDD's 2,816 training images are on the low end for anything bigger. Fallback trigger to `yolov8s-seg` never fired.
 - **Two independently trained models over one multi-task head.** A two-task head would have shared representations, but I wanted the pipeline to give me a second opinion / disagreement signal — that only works if the two models were trained separately.
 
-## What's next (Week 2 – Week 4)
+## What's next
 
-- **Week 2 — Cost regression + severity.** Add a per-mask severity regressor (light/moderate/severe) and a calibrated cost head. Dollar-MAE, not accuracy, becomes the evaluation metric. Calibration plots matter more than mean error for the insurance use case.
-- **Week 2 — Multi-view fusion.** Same damaged panel photographed from 3-4 angles should collapse to one instance, not four. Panel-embedding + Hungarian matching across views.
-- **Week 3 — Mobile inference.** ONNX export of both models, plus a FastAPI wrapper for a demo. Target sub-2-second inference on a mid-range phone.
-- **Week 3 — Crack augmentation.** Blender-rendered synthetic cracks pasted on clean car photos, retrain Stage 1 + Stage 2 with the augmented set. Target: crack test F1 ≥ 0.80, crack mask mAP50-95 ≥ 0.30.
-- **Week 3 — Image quality gate.** Small MobileNet that rejects garbage inputs (blur, non-car, extreme angle) before either damage model runs.
-- **Week 4 — Fraud signal.** Stock-photo / screenshot / duplicate detection. Uses image hashing + a small classifier over EXIF and JPEG-recompression artifacts.
+Done: Stage 3 severity (v1.2), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands).
+
+- **Stage 4 — Multi-view fusion.** Same damaged panel photographed from 3-4 angles should collapse to one instance, not four. Panel-embedding + Hungarian matching across views. Blocked on VeRi-776 dataset acquisition.
+- **Stage 6 — Fraud signal.** Stock-photo / screenshot / duplicate detection. Image hashing + a small classifier over EXIF and JPEG-recompression artifacts.
+- **Mobile inference.** ONNX export of both models, plus a FastAPI wrapper. Target sub-2-second inference on a mid-range phone.
+- **Crack augmentation.** Blender-rendered synthetic cracks pasted on clean car photos, retrain Stage 1 + Stage 2. Target: crack test F1 ≥ 0.80, crack mask mAP50-95 ≥ 0.30.
+- **Image quality gate.** Small MobileNet that rejects garbage inputs (blur, non-car, extreme angle) before either damage model runs.
 
 ## Dataset
 
