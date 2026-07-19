@@ -2,11 +2,12 @@
 
 Multi-stage computer vision pipeline that turns a photo of a damaged car into per-instance damage segments, a cross-validated damage type label, a class-normalized severity bucket, and a USD cost estimate with a confidence-scaled uncertainty band.
 
-**Status (Jul 13, 2026):** Stages 1, 2, 3, and 5 shipped end-to-end. Stage 4 (multi-view fusion) and Stage 6 (fraud head) planned.
+**Status (Jul 18, 2026):** Stages 1, 2, 3, 4, and 5 shipped end-to-end. Stage 6 (fraud head) planned.
 
 - **Stage 1 — Multi-label damage classifier.** ResNet50, 6 sigmoid heads, focal BCE (γ=2). **Test macro-F1 = 0.862** on 374 held-out images.
 - **Stage 2 — Instance segmentation.** YOLOv8n-seg, 50 epochs on Colab T4. **Test mask mAP50-95 = 0.536**, box mAP50-95 = 0.559.
 - **Stage 3 — Severity (v1.2).** Class-normalized size percentiles with dual calibration (`car_area` + `image_area`). Null-severity fallback eliminated.
+- **Stage 4 — Panel embedding + duplicate collapse.** ResNet50 (ImageNet → VeRi-776 → CarDD transfer). **AUROC 0.9997 overall, 0.9994 hard-negative-only** on held-out CarDD val pairs. Collapses overlapping YOLO detections into unique panels before Stage 5 counts them.
 - **Stage 5 — Cost estimator (v1.3).** Config-driven base rates × severity × per-class FRED inflation × region, with a `[low, high]` band scaled by a pipeline-confidence heuristic.
 - **Stage 1+2 integration.** YOLO produces masks + boxes → each crop is fed through Stage 1 → agreement rate reported as a triage signal.
 
@@ -135,6 +136,99 @@ The reusable idea here is **tagged dual-calibration**, not "add a fallback". Whe
 
 `image_area` sees ~2× the samples because it doesn't filter out no-car images. Image-area percentiles run systematically lower than car-area (background pixels inflate the denominator), which is expected — the two axes calibrate on their own scale.
 
+## Stage 4 — Panel embedding + duplicate collapse
+
+**Problem:** YOLOv8-seg sometimes emits two overlapping detections for a single physical damage — a glass-shatter mask and a scratch mask on the same shattered region, or two crack masks along the same fracture line. Without deduplication, Stage 5 double-counts these as separate panels and inflates the cost.
+
+**Approach:** train a viewpoint-invariant embedding on car crops, then collapse per-image panels by cosine similarity. Two segmentation instances whose embeddings land close in space are the same physical panel, regardless of what YOLO called them.
+
+### Transfer learning: ImageNet → VeRi-776 → CarDD
+
+CarDD gives us ~2,800 damage masks but zero true multi-view pairs — we have no *"same panel from a second camera"* ground truth to learn viewpoint invariance from. VeRi-776 does: **~49k images of 776 vehicles across 20 traffic cameras**, with per-image `vehicle_id` and `camera_id` labels. Every vehicle appears from many angles.
+
+The pretraining ladder:
+
+1. **ImageNet → VeRi-776 (pretraining).** ResNet50 initialized from ImageNet weights, fine-tuned on VeRi-776 with triplet + softmax loss, 30 epochs on Kaggle T4 (~3h 50min wall clock). The network learns: *same vehicle across cameras → close embedding; different vehicle → far embedding.* Final numbers on VeRi-776 test split: **mAP 64.0%, Rank-1 88.4%, Rank-5 95.1%**.
+2. **VeRi-776 → CarDD (fine-tuning).** Reused checkpoint, replaced the classifier head to match CarDD's 6,211 panel identities (each damage mask = one identity), 30 epochs on Kaggle T4 with the same triplet head. Softmax training accuracy climbed to 97% — a memorization flag we validated separately via AUROC on held-out pairs.
+
+**Honest note on approach — Track A vs Track B.** The original plan was Track A: load `fast-reid`'s SBS(R50-ibn) checkpoint (published 82% mAP on VeRi-776) and skip pretraining. We pivoted to Track B (train from scratch on Kaggle) after `fast-reid` hit a chain of Windows + Python 3.13 + local CUDA compatibility issues that would have taken longer to patch than to train from scratch. Track B's 64% mAP is below `fast-reid`'s public 82% baseline, but the downstream skill we actually need — *"produce close embeddings for same-panel views"* — was validated separately via AUROC (see below) and lands where we need it.
+
+### Validation: AUROC-on-pairs
+
+torchreid's built-in Market-1501 evaluator doesn't fit CarDD's single-view-per-panel structure (its junk filter removes every candidate match). We built a domain-native eval instead — for 500 positive pairs (same mask, two random augmentations), 500 easy negatives (different masks, different images), and 500 hard negatives (different masks, same image), compute cosine similarity and measure ROC.
+
+| Pair type | N | Mean cosine sim | Std |
+| ---: | ---: | ---: | ---: |
+| Positive (same mask, augmented) | 500 | 0.9874 | 0.0110 |
+| Easy negative (different masks, different images) | 500 | 0.4137 | 0.0982 |
+| Hard negative (different masks, same image — same lighting, same car) | 500 | 0.6250 | 0.1669 |
+
+| Metric | Value |
+| --- | ---: |
+| **AUROC (overall)** | **0.9997** |
+| **AUROC (hard-negative only)** | **0.9994** |
+
+![Stage 4 ROC](reports/stage4_auroc.png)
+
+The hard-negative-only AUROC is the honest measurement — it tests whether the embedding can distinguish two genuinely different damage regions on the same car under identical lighting. 0.9994 is comfortably above the 0.85 target.
+
+**Caveat worth flagging.** Positive pairs come from augmentations of the same physical crop, not from truly independent multi-view captures (we don't have that data for CarDD). The measured skill is *"augmentation-invariant panel embedding,"* not *"real cross-camera panel identity."* This is exactly what the pipeline needs — collapsing overlapping YOLO detections on a single input photo — but a stronger multi-view claim would require a CarDD-successor with genuine multi-camera annotations.
+
+### Pipeline integration
+
+`scripts/pipeline_end_to_end.py` runs Stage 4 after Stage 2's segmentation. For each image:
+
+1. For every YOLO instance, crop the bbox (with 10% padding), resize to 256×256, run through Stage 4 → get a 2048-d L2-normalized embedding.
+2. Compute pairwise cosine similarity across all instances in this image.
+3. Greedy cluster by descending YOLO confidence: any pair with `cos_sim ≥ 0.85` collapses into the higher-confidence instance's panel group.
+4. Emit `panel_group_id` per instance and a `panel_merges` audit log.
+
+Stage 5's cost estimator groups by `panel_group_id`, so each physical panel gets one cost entry regardless of how many raw YOLO detections it triggered.
+
+### Real behavior on the demo images
+
+Running the pipeline against the 5 demo images produces **2 legitimate merges**, both worth flagging:
+
+| Image | YOLO instances | Unique panels after Stage 4 | Merge details |
+| :--- | ---: | ---: | :--- |
+| 000042 | 7 | 6 | glass shatter (`conf=0.83`) + scratch (`conf=0.61`), `cos_sim=0.9996` — **YOLO produced two overlapping detections on the same shattered glass and couldn't agree on the class label; Stage 4 recognized them as one panel** |
+| 000550 | 5 | 4 | two crack detections along the same fracture, `cos_sim=0.9211` — **classic overlapping-YOLO-mask case** |
+| 000044 / 000090 / 000237 | 5 / 1 / 4 | 5 / 1 / 4 | no merges — Stage 2 produced clean, non-overlapping detections |
+
+The 000042 case is the stronger portfolio moment: not only did Stage 4 collapse a duplicate, it silently resolved a YOLO class disagreement in the process. Stage 5 now bills that region as one glass-shatter panel, not one glass shatter + one scratch.
+
+### Sample instance JSON
+
+```json
+{
+  "image": "000042.jpg",
+  "instance_count": 7,
+  "unique_panel_count": 6,
+  "stage1_top1_agreement": "4/7",
+  "panel_merges": [
+    {
+      "kept_index": 4,
+      "merged_index": 5,
+      "cosine_sim": 0.9996,
+      "kept_class": "glass shatter",
+      "merged_class": "scratch"
+    }
+  ],
+  "instances": [
+    {
+      "yolo_class": "glass shatter",
+      "yolo_conf": 0.8321,
+      "stage1_class": "glass shatter",
+      "stage1_prob": 0.9645,
+      "panel_group_id": 4,
+      "bbox": [412.1, 208.4, 793.7, 466.9]
+    }
+  ]
+}
+```
+
+`panel_group_id` is the field downstream stages (severity, cost) group by.
+
 ## Stage 5 — Cost estimator (v1.3)
 
 Per-instance USD estimate plus a confidence-scaled uncertainty band. All rates and adjustments live in `configs/cost_rates.json`, so retuning is a config change, not a code change.
@@ -251,7 +345,8 @@ Every field is auditable: which YOLO class fired, what Stage 1 thought, which de
 │   └── cardd_yolo/                  # YOLO-format labels + image junctions
 ├── checkpoints/                     # (gitignored)
 │   ├── best_full_e30.pt             # Stage 1 checkpoint
-│   └── yolov8n_seg_e50_best.pt      # Stage 2 checkpoint
+│   ├── yolov8n_seg_e50_best.pt      # Stage 2 checkpoint
+│   └── same_part_detection/         # Stage 4 embedding (VeRi + CarDD checkpoints)
 ├── configs/
 │   ├── thresholds.json              # Tuned per-class thresholds (ablation)
 │   ├── severity_percentiles.json    # Stage 3 dual-percentile calibration
@@ -265,7 +360,8 @@ Every field is auditable: which YOLO class fired, what Stage 1 thought, which de
 ├── outputs/pipeline_demo/           # (gitignored) Pipeline runs
 ├── reports/
 │   ├── best_full_e30/               # Stage 1 val eval artifacts
-│   └── best_full_e30_test/          # Stage 1 test eval artifacts
+│   ├── best_full_e30_test/          # Stage 1 test eval artifacts
+│   └── stage4_auroc.png             # Stage 4 ROC curve (AUROC 0.9997)
 ├── runs/segment/val-2/              # (gitignored) Stage 2 test eval plots
 ├── scripts/
 │   ├── coco_to_yolo_seg.py                 # CarDD COCO polygons → YOLO seg .txt
@@ -276,6 +372,8 @@ Every field is auditable: which YOLO class fired, what Stage 1 thought, which de
 │   ├── pipeline_end_to_end.py              # Stage 1+2 chained inference
 │   ├── compute_severity_percentiles.py     # Stage 3 dual calibration (car + image area)
 │   ├── severity_v1.py                      # Stage 3 percentile → severity bucketing
+│   ├── train_stage4_veri_kaggle.py         # Stage 4 VeRi-776 pretraining (Kaggle T4)
+│   ├── eval_stage4_pairs.py                # Stage 4 AUROC-on-pairs eval
 │   └── cost_v1.py                          # Stage 5 cost estimator + uncertainty band
 └── src/
     ├── data/cardd_dataset.py        # Dataset, letterbox, CLASSES
@@ -328,13 +426,13 @@ python scripts/pipeline_end_to_end.py --image outputs/pipeline_demo/inputs
 
 ## What's next
 
-Done: Stage 3 severity (v1.2), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands).
+Done: Stage 3 severity (v1.2), Stage 4 panel embedding + duplicate collapse (AUROC 0.9997), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands).
 
-- **Stage 4 — Multi-view fusion.** Same damaged panel photographed from 3-4 angles should collapse to one instance, not four. Panel-embedding + Hungarian matching across views. Blocked on VeRi-776 dataset acquisition.
 - **Stage 6 — Fraud signal.** Stock-photo / screenshot / duplicate detection. Image hashing + a small classifier over EXIF and JPEG-recompression artifacts.
-- **Mobile inference.** ONNX export of both models, plus a FastAPI wrapper. Target sub-2-second inference on a mid-range phone.
+- **Production deployment.** FastAPI wrapper + Gradio demo on Hugging Face Spaces. Portfolio-visible endpoint with the full 6-stage pipeline live.
 - **Crack augmentation.** Blender-rendered synthetic cracks pasted on clean car photos, retrain Stage 1 + Stage 2. Target: crack test F1 ≥ 0.80, crack mask mAP50-95 ≥ 0.30.
 - **Image quality gate.** Small MobileNet that rejects garbage inputs (blur, non-car, extreme angle) before either damage model runs.
+- **Stage 4 upgrade path.** Current positive pairs are augmentation-based. If a multi-view CarDD successor becomes available, retrain with real cross-view pairs and re-measure hard-negative AUROC on unseen panels.
 
 ## Dataset
 
