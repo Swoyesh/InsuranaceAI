@@ -6,6 +6,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
+import torchreid
+import torchvision.transforms as T
 from PIL import Image
 from ultralytics import YOLO
 
@@ -14,6 +17,10 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from src.data.cardd_dataset import CLASSES, IMAGENET_MEAN, IMAGENET_STD, letterbox
 from src.models.damage_classifier import DamageClassifier
+
+STAGE4_IMAGENET_MEAN = [0.485, 0.456, 0.406]
+STAGE4_IMAGENET_STD = [0.229, 0.224, 0.225]
+STAGE4_SIZE = 256
 
 
 CLASS_COLORS = {
@@ -32,12 +39,91 @@ def parse_args():
                    help="input jpg/png OR directory of images")
     p.add_argument("--yolo-ckpt", default="checkpoints/yolov8n_seg_e50_best.pt")
     p.add_argument("--classifier-ckpt", default="checkpoints/best_full_e30.pt")
+    p.add_argument("--stage4-ckpt",
+                   default="checkpoints/same_part_detection/model_cardd_final.pth",
+                   help="stage 4 embedding checkpoint (torchreid ResNet50)")
+    p.add_argument("--stage4-sim-threshold", type=float, default=0.85,
+                   help="cosine similarity ≥ threshold collapses instances to one panel")
+    p.add_argument("--skip-stage4", action="store_true",
+                   help="disable stage 4 panel collapse")
     p.add_argument("--out-dir", default="outputs/pipeline_demo")
     p.add_argument("--yolo-conf", type=float, default=0.25,
                    help="YOLO min confidence to keep an instance")
     p.add_argument("--stage1-threshold", type=float, default=0.5,
                    help="stage 1 sigmoid threshold for positive class list")
     return p.parse_args()
+
+
+def load_stage4(ckpt_path, device):
+    """Load fine-tuned Stage 4 embedding model (torchreid ResNet50)."""
+    model = torchreid.models.build_model(
+        name="resnet50", num_classes=1000, loss="triplet", pretrained=False
+    )
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    state_dict = ckpt.get("state_dict", ckpt)
+    state_dict = {k: v for k, v in state_dict.items() if not k.startswith("classifier.")}
+    model.load_state_dict(state_dict, strict=False)
+    return model.to(device).eval()
+
+
+STAGE4_TRANSFORM = T.Compose([
+    T.Resize((STAGE4_SIZE + 32, STAGE4_SIZE + 32)),
+    T.CenterCrop(STAGE4_SIZE),
+    T.ToTensor(),
+    T.Normalize(STAGE4_IMAGENET_MEAN, STAGE4_IMAGENET_STD),
+])
+
+
+def embed_crop(crop_bgr, stage4, device):
+    """Return L2-normalized 2048-d embedding for one crop."""
+    crop_rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+    img = Image.fromarray(crop_rgb)
+    tensor = STAGE4_TRANSFORM(img).unsqueeze(0).to(device)
+    with torch.no_grad():
+        out = stage4(tensor)
+    feat = out[0] if isinstance(out, tuple) else out
+    feat = F.normalize(feat, dim=1)
+    return feat.squeeze(0).cpu().numpy()
+
+
+def cluster_panels(instances, threshold):
+    """Assign panel_group_id via greedy cosine-similarity clustering.
+
+    Returns list of (panel_group_id, list_of_instance_indices) and a merge log.
+    Higher-confidence instance wins as the canonical member of each group.
+    """
+    n = len(instances)
+    if n == 0:
+        return {}, []
+
+    embs = np.stack([inst["_embedding"] for inst in instances])  # (n, 2048)
+    sim = embs @ embs.T  # cosine sim since already L2-normalized
+
+    # Order instances by yolo_conf desc → higher-conf ones become group representatives
+    order = sorted(range(n), key=lambda i: -instances[i]["yolo_conf"])
+    group_id = [-1] * n
+    next_gid = 0
+    merges = []
+
+    for i in order:
+        if group_id[i] != -1:
+            continue
+        group_id[i] = next_gid
+        for j in order:
+            if j == i or group_id[j] != -1:
+                continue
+            if sim[i, j] >= threshold:
+                group_id[j] = next_gid
+                merges.append({
+                    "kept_index": i,
+                    "merged_index": j,
+                    "cosine_sim": round(float(sim[i, j]), 4),
+                    "kept_class": instances[i]["yolo_class"],
+                    "merged_class": instances[j]["yolo_class"],
+                })
+        next_gid += 1
+
+    return group_id, merges
 
 
 def preprocess_for_stage1(crop_bgr, size=640):
@@ -66,7 +152,7 @@ def draw_overlay(image_bgr, instances, alpha=0.45):
     return cv2.addWeighted(fill, alpha, canvas, 1 - alpha, 0)
 
 
-def process_image(image_path, yolo, stage1, device, args):
+def process_image(image_path, yolo, stage1, stage4, device, args):
     result = yolo(str(image_path), conf=args.yolo_conf, verbose=False)[0]
     img_bgr = cv2.imread(str(image_path))
     if img_bgr is None:
@@ -100,6 +186,8 @@ def process_image(image_path, yolo, stage1, device, args):
                 probs = torch.sigmoid(stage1(x))[0].cpu().numpy()
             top_idx = int(probs.argmax())
 
+            embedding = embed_crop(crop, stage4, device) if stage4 is not None else None
+
             instances.append({
                 "yolo_class": yolo_names[cls_ids[i]],
                 "yolo_conf": round(float(confs[i]), 4),
@@ -112,9 +200,16 @@ def process_image(image_path, yolo, stage1, device, args):
                 "mask_area_px": int(mask_bool.sum()),
                 "bbox": [round(float(v), 1) for v in [x1, y1, x2, y2]],
                 "_mask": mask_bool,
+                "_embedding": embedding,
             })
 
-    return {"image_bgr": img_bgr, "instances": instances}
+    group_ids, merges = ([], [])
+    if stage4 is not None and instances:
+        group_ids, merges = cluster_panels(instances, args.stage4_sim_threshold)
+        for idx, gid in enumerate(group_ids):
+            instances[idx]["panel_group_id"] = int(gid)
+
+    return {"image_bgr": img_bgr, "instances": instances, "panel_merges": merges}
 
 
 def write_outputs(out_dir, image_path, result_bundle):
@@ -124,13 +219,17 @@ def write_outputs(out_dir, image_path, result_bundle):
     overlay = draw_overlay(result_bundle["image_bgr"], instances)
     cv2.imwrite(str(out_dir / f"{stem}_overlay.jpg"), overlay)
 
-    json_instances = [{k: v for k, v in inst.items() if k != "_mask"}
+    json_instances = [{k: v for k, v in inst.items() if k not in ("_mask", "_embedding")}
                       for inst in instances]
     agree = sum(1 for i in instances if i["yolo_class"] == i["stage1_class"])
+    merges = result_bundle.get("panel_merges", [])
+    n_unique_panels = len({inst.get("panel_group_id") for inst in instances}) if instances else 0
     summary = {
         "image": image_path.name,
         "instance_count": len(json_instances),
+        "unique_panel_count": n_unique_panels,
         "stage1_top1_agreement": f"{agree}/{len(json_instances)}" if instances else "0/0",
+        "panel_merges": merges,
         "instances": json_instances,
     }
     with open(out_dir / f"{stem}_instances.json", "w") as f:
@@ -155,6 +254,12 @@ def main():
     print(f"stage1 ckpt loaded (epoch={state.get('epoch','?')} "
           f"trainF1={state.get('macro_f1','?')})")
 
+    stage4 = None
+    if not args.skip_stage4:
+        print(f"stage4: {args.stage4_ckpt}")
+        stage4 = load_stage4(args.stage4_ckpt, device)
+        print(f"stage4 loaded (sim threshold = {args.stage4_sim_threshold})")
+
     input_path = Path(args.image)
     if input_path.is_dir():
         image_paths = sorted([p for p in input_path.iterdir()
@@ -165,14 +270,17 @@ def main():
 
     for p in image_paths:
         print(f"→ {p.name}")
-        bundle = process_image(p, yolo, stage1, device, args)
+        bundle = process_image(p, yolo, stage1, stage4, device, args)
         if bundle is None:
             continue
         write_outputs(out_dir, p, bundle)
         n = len(bundle["instances"])
         agree = sum(1 for i in bundle["instances"]
                     if i["yolo_class"] == i["stage1_class"])
-        print(f"  {n} instances, stage1↔yolo agreement {agree}/{n}")
+        n_panels = len({i.get("panel_group_id") for i in bundle["instances"]}) if bundle["instances"] else 0
+        n_merges = len(bundle.get("panel_merges", []))
+        s4 = f", {n_panels} unique panels ({n_merges} merges)" if stage4 is not None else ""
+        print(f"  {n} instances, stage1↔yolo agreement {agree}/{n}{s4}")
 
     print(f"\ndone. outputs in {out_dir}")
 
