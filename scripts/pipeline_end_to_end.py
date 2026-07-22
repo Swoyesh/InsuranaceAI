@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.data.cardd_dataset import CLASSES, IMAGENET_MEAN, IMAGENET_STD, letterbox
+from src.fraud.aggregate import check_all as check_fraud
 from src.models.damage_classifier import DamageClassifier
 
 STAGE4_IMAGENET_MEAN = [0.485, 0.456, 0.406]
@@ -46,6 +47,8 @@ def parse_args():
                    help="cosine similarity ≥ threshold collapses instances to one panel")
     p.add_argument("--skip-stage4", action="store_true",
                    help="disable stage 4 panel collapse")
+    p.add_argument("--skip-fraud", action="store_true",
+                   help="disable stage 6 fraud checks")
     p.add_argument("--out-dir", default="outputs/pipeline_demo")
     p.add_argument("--yolo-conf", type=float, default=0.25,
                    help="YOLO min confidence to keep an instance")
@@ -232,6 +235,8 @@ def write_outputs(out_dir, image_path, result_bundle):
         "panel_merges": merges,
         "instances": json_instances,
     }
+    if "fraud" in result_bundle:
+        summary["fraud"] = result_bundle["fraud"]
     with open(out_dir / f"{stem}_instances.json", "w") as f:
         json.dump(summary, f, indent=2)
 
@@ -273,6 +278,9 @@ def main():
         bundle = process_image(p, yolo, stage1, stage4, device, args)
         if bundle is None:
             continue
+        if not args.skip_fraud:
+            fraud = check_fraud(p)
+            bundle["fraud"] = fraud
         write_outputs(out_dir, p, bundle)
         n = len(bundle["instances"])
         agree = sum(1 for i in bundle["instances"]
@@ -280,7 +288,11 @@ def main():
         n_panels = len({i.get("panel_group_id") for i in bundle["instances"]}) if bundle["instances"] else 0
         n_merges = len(bundle.get("panel_merges", []))
         s4 = f", {n_panels} unique panels ({n_merges} merges)" if stage4 is not None else ""
-        print(f"  {n} instances, stage1↔yolo agreement {agree}/{n}{s4}")
+        fraud_note = ""
+        if "fraud" in bundle:
+            flag = " [FLAGGED]" if bundle["fraud"]["flagged"] else ""
+            fraud_note = f", fraud_score={bundle['fraud']['fraud_score']}{flag}"
+        print(f"  {n} instances, stage1↔yolo agreement {agree}/{n}{s4}{fraud_note}")
 
     print(f"\ndone. outputs in {out_dir}")
 
