@@ -47,6 +47,9 @@ def parse_args():
                    help="cosine similarity ≥ threshold collapses instances to one panel")
     p.add_argument("--skip-stage4", action="store_true",
                    help="disable stage 4 panel collapse")
+    p.add_argument("--device", default="auto",
+                   choices=["auto", "cpu", "cuda"],
+                   help="force device (default: auto = cuda if available)")
     p.add_argument("--skip-fraud", action="store_true",
                    help="disable stage 6 fraud checks")
     p.add_argument("--out-dir", default="outputs/pipeline_demo")
@@ -243,7 +246,10 @@ def write_outputs(out_dir, image_path, result_bundle):
 
 def main():
     args = parse_args()
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    else:
+        device = args.device
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 

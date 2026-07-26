@@ -23,6 +23,7 @@ Deploy target: Hugging Face Spaces (free CPU tier, 16 GB RAM).
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,9 @@ PYTHON = sys.executable
 
 def _run(cmd: list[str], step_name: str) -> None:
     """Run a subprocess, raise with captured output on failure."""
-    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO_ROOT))
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = "-1"  # explicitly no GPUs visible (empty string is inconsistent across PyTorch versions on Windows)
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(REPO_ROOT), env=env)
     if proc.returncode != 0:
         raise RuntimeError(
             f"{step_name} failed (exit {proc.returncode}):\n"
@@ -68,7 +71,8 @@ def run_full_pipeline(image_path: Path) -> dict[str, Any]:
         _run(
             [PYTHON, str(PIPELINE_SCRIPT),
              "--image", str(inputs_dir),
-             "--out-dir", str(workdir)],
+             "--out-dir", str(workdir),
+             "--device", "cpu"],
             "pipeline_end_to_end (stages 1/2/4/6)",
         )
 
@@ -108,42 +112,160 @@ def run_full_pipeline(image_path: Path) -> dict[str, Any]:
 
 
 def _format_summary(result: dict) -> str:
-    """Human-friendly one-line-per-metric summary for the Gradio panel."""
-    lines = []
-    lines.append(f"**Image:** `{result.get('image', '?')}`")
-    lines.append(f"**Damage instances:** {result.get('instance_count', 0)}")
-    if "unique_panel_count" in result:
-        merges = len(result.get("panel_merges", []))
-        lines.append(f"**Unique panels:** {result['unique_panel_count']}  ({merges} merged by Stage 4)")
+    """Detailed audit-style summary with explanation of every number."""
+    parts = []
 
+    # --- Overview ------------------------------------------------------------
+    n_instances = result.get("instance_count", 0)
+    n_panels = result.get("unique_panel_count", n_instances)
+    n_merges = len(result.get("panel_merges", []))
+    parts.append("### Overview")
+    overview = [
+        f"| Metric | Value |",
+        f"| --- | --- |",
+        f"| Damage detections (Stage 2) | {n_instances} |",
+        f"| Unique panels after Stage 4 merge | {n_panels} |",
+        f"| Panels merged by embedding similarity | {n_merges} |",
+    ]
     if result.get("total_estimated_cost_usd") is not None:
         low = result.get("total_cost_low_usd")
         high = result.get("total_cost_high_usd")
-        cost_line = f"**Estimated cost:** ${result['total_estimated_cost_usd']:,.2f}"
         if low is not None and high is not None:
-            cost_line += f"   *(band: ${low:,.2f} — ${high:,.2f})*"
-        if result.get("cost_uncertain"):
-            cost_line += "  ⚠️ uncertain"
-        lines.append(cost_line)
-
+            overview.append(f"| Repair cost range | **\\${low:,.0f} — \\${high:,.0f}** (point estimate \\${result['total_estimated_cost_usd']:,.0f}) |")
+        else:
+            overview.append(f"| Estimated cost | \\${result['total_estimated_cost_usd']:,.2f} |")
     if "fraud" in result:
         f = result["fraud"]
-        flag = "🚩 **FLAGGED**" if f.get("flagged") else "✅ ok"
-        lines.append(f"**Fraud score:** {f['fraud_score']:.3f}  {flag}   (threshold {f['flag_threshold']})")
+        verdict = "FLAGGED for review" if f.get("flagged") else "clean"
+        overview.append(f"| Fraud verdict | {verdict} (score {f['fraud_score']:.3f}, threshold {f['flag_threshold']}) |")
+    parts.append("\n".join(overview))
+
+    # --- Per-panel damage breakdown ------------------------------------------
+    instances = result.get("instances", [])
+    if instances:
+        parts.append("### Damage breakdown (per detection)")
+        rows = [
+            "| # | Class (YOLO) | Class (Stage 1 review) | Severity | Est. cost | Panel |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+        for i, inst in enumerate(instances):
+            yolo_class = inst.get("yolo_class", "?")
+            yolo_conf = inst.get("yolo_conf", 0)
+            s1_class = inst.get("stage1_class", "?")
+            s1_prob = inst.get("stage1_prob", 0)
+            sev = inst.get("severity", "?")
+            cost = inst.get("estimated_cost_usd")
+            panel = inst.get("panel_group_id", "?")
+            cost_str = f"\\${cost:,.0f}" if isinstance(cost, (int, float)) else "—"
+            agreement = "✓" if yolo_class == s1_class else "✗ disagreement"
+            s1_display = f"{s1_class} ({s1_prob:.2f}) {agreement}"
+            rows.append(
+                f"| {i} | {yolo_class} ({yolo_conf:.2f}) | {s1_display} | {sev} | {cost_str} | {panel} |"
+            )
+        parts.append("\n".join(rows))
+
+    # --- Cost breakdown explanation ------------------------------------------
+    if result.get("total_estimated_cost_usd") is not None:
+        cost_meta = result.get("cost_meta", {})
+        cost_uncertainty = result.get("cost_uncertainty", {})
+        parts.append("### Why this cost?")
+        explain = [
+            f"Repair cost per instance = **base rate × severity multiplier × class inflation × region factor**.",
+            f"",
+            f"- Region: `{cost_meta.get('region', 'us_average')}` (factor {cost_meta.get('region_factor', 1.0)})",
+            f"- Inflation as-of: {cost_meta.get('as_of_date', '?')} → {cost_meta.get('computed_on', 'today')} ({cost_meta.get('years_elapsed', '?')} years)",
+        ]
+        # Per-class inflation — only show classes actually present in this image
+        class_inf = cost_meta.get("class_inflation", {})
+        present_classes = {inst.get("yolo_class") for inst in instances if inst.get("yolo_class")}
+        relevant_inf = {k: v for k, v in class_inf.items() if k in present_classes}
+        if relevant_inf:
+            explain.append("- Inflation factors applied (from FRED, only classes present in this image):")
+            for cls, info in relevant_inf.items():
+                explain.append(
+                    f"    - **{cls}**: {info.get('inflation_factor', '?')}× "
+                    f"(source: `{info.get('inflation_source', '?')}`, series `{info.get('meta', {}).get('series_id', '?')}`)"
+                )
+        parts.append("\n".join(explain))
+
+        # Uncertainty breakdown
+        if cost_uncertainty:
+            k = cost_uncertainty.get("k_final", 0)
+            terms = cost_uncertainty.get("terms", {})
+            parts.append("### Why this cost range?")
+            uncertainty = [
+                f"Cost band width uses confidence factor **k = {k:.3f}** (capped at 0.40), applied as ±k × total.",
+                f"",
+                f"k breakdown (each term contributes to the ±band width):",
+                f"- baseline: {terms.get('baseline', '?')}",
+                f"- image_area denominator fraction: {terms.get('image_area_fraction', '?')} → +{terms.get('image_area_fraction', 0) * 0.15:.3f}",
+                f"- Stage 1 uncertainty (1 − avg prob): {terms.get('avg_stage1_uncertainty', '?')} → +{terms.get('avg_stage1_uncertainty', 0) * 0.10:.3f}",
+                f"- YOLO / Stage 1 disagreement rate: {terms.get('yolo_stage1_disagreement_rate', '?')} → +{terms.get('yolo_stage1_disagreement_rate', 0) * 0.10:.3f}",
+                f"- Non-live FRED inflation rate: {terms.get('non_fred_live_inflation_rate', '?')} → +{terms.get('non_fred_live_inflation_rate', 0) * 0.05:.3f}",
+            ]
+            parts.append("\n".join(uncertainty))
+
+    # --- Panel merges explanation --------------------------------------------
+    merges = result.get("panel_merges", [])
+    if merges:
+        parts.append("### Why Stage 4 merged detections")
+        merge_lines = [
+            "The panel-embedding model collapsed overlapping YOLO detections into single panels when their cosine similarity exceeded 0.85.",
+            "",
+            "| Kept | Merged into it | Cosine similarity |",
+            "| --- | --- | --- |",
+        ]
+        for m in merges:
+            merge_lines.append(
+                f"| detection {m.get('kept_index', '?')} ({m.get('kept_class', '?')}) "
+                f"| detection {m.get('merged_index', '?')} ({m.get('merged_class', '?')}) "
+                f"| {m.get('cosine_sim', '?')} |"
+            )
+        parts.append("\n".join(merge_lines))
+
+    # --- Fraud analysis ------------------------------------------------------
+    if "fraud" in result:
+        f = result["fraud"]
         sigs = f.get("signals", {})
+        weights = f.get("weights", {"exif": 0.55, "phash": 0.30, "ela": 0.15})
+        parts.append("### Why this fraud score?")
+        fraud_intro = (
+            f"Three orthogonal signals weighted into a single score. "
+            f"Threshold to flag: **{f.get('flag_threshold', 0.5)}**. "
+            f"Aggregate this image: **{f.get('fraud_score', 0)}**."
+        )
+        parts.append(fraud_intro)
+
+        fraud_rows = [
+            "| Signal | Weight | Raw score | Contribution | Evidence |",
+            "| --- | --- | --- | --- | --- |",
+        ]
         exif = sigs.get("exif", {})
+        exif_score = exif.get("score", 0)
+        exif_evidence = ", ".join(exif.get("flags", [])) or "no anomalies"
+        fraud_rows.append(
+            f"| EXIF metadata | {weights['exif']} | {exif_score} | {weights['exif'] * exif_score:.3f} | {exif_evidence} |"
+        )
+
         phash = sigs.get("phash", {})
+        phash_score = phash.get("score", 0)
+        phash_evidence = (
+            f"closest match `{phash.get('closest_match', '?')}` at Hamming distance "
+            f"{phash.get('hamming_distance', '?')}/64 (search over {phash.get('reference_size', '?')} references)"
+        )
+        fraud_rows.append(
+            f"| pHash reference match | {weights['phash']} | {phash_score} | {weights['phash'] * phash_score:.3f} | {phash_evidence} |"
+        )
+
         ela = sigs.get("ela", {})
-        lines.append(
-            f"  - EXIF `{exif.get('score', 0)}`  {', '.join(exif.get('flags', [])) or 'clean'}"
+        ela_score = ela.get("score", 0)
+        ela_evidence = f"concentration = {ela.get('concentration', '?')} (p95 − p50 of ELA map)"
+        fraud_rows.append(
+            f"| ELA compression forensics | {weights['ela']} | {ela_score} | {weights['ela'] * ela_score:.3f} | {ela_evidence} |"
         )
-        lines.append(
-            f"  - pHash `{phash.get('score', 0)}`  closest=`{phash.get('closest_match', '?')}`  dist={phash.get('hamming_distance', '?')}"
-        )
-        lines.append(
-            f"  - ELA `{ela.get('score', 0)}`  concentration={ela.get('concentration', '?')}"
-        )
-    return "\n\n".join(lines)
+        parts.append("\n".join(fraud_rows))
+
+    return "\n\n".join(parts)
 
 
 # --- Gradio side --------------------------------------------------------------
