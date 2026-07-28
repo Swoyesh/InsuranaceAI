@@ -65,6 +65,89 @@ def bucket(frac, p):
     return 4
 
 
+def apply_aggregate_severity_override(instances, denominator_area,
+                                      area_threshold=0.15,
+                                      panel_threshold=5,
+                                      confidence_threshold=0.6):
+    """Class-normalized per-instance percentiles miss catastrophic damage that's
+    spread across many medium regions (no single detection crosses p95 for its class).
+
+    Override fires only when ALL THREE signals align:
+      - Aggregate damaged car fraction > area_threshold      (real spread, not noise)
+      - Unique panel groups >= panel_threshold               (spread across the car, not one region)
+      - Mean Stage 1 confidence >= confidence_threshold      (model is confident enough to trust)
+
+    Confidence gate blocks close-up shots + noisy detections from spuriously
+    firing high-impact severity promotions. When triggered: promote the largest
+    detection per panel_group (top 2 overall) to severity 4 so the compound-damage
+    multiplier can engage."""
+    base_return = {
+        "applied": False,
+        "aggregate_frac": 0.0,
+        "unique_panels": 0,
+        "avg_stage1_conf": 0.0,
+        "area_threshold": area_threshold,
+        "panel_threshold": panel_threshold,
+        "confidence_threshold": confidence_threshold,
+    }
+    if denominator_area <= 0 or not instances:
+        return base_return
+
+    total_damage = sum(inst.get("mask_area_px", 0) or 0 for inst in instances)
+    aggregate_frac = min(total_damage / denominator_area, 1.0)
+
+    groups = {}
+    for i, inst in enumerate(instances):
+        pg = inst.get("panel_group_id")
+        key = pg if pg is not None else f"__solo_{i}__"
+        area = inst.get("mask_area_px", 0) or 0
+        if key not in groups or area > groups[key][1]:
+            groups[key] = (i, area)
+    unique_panels = len({k for k in groups.keys() if not str(k).startswith("__solo_")}) or len(groups)
+
+    stage1_probs = [inst.get("stage1_prob", 0) or 0 for inst in instances]
+    avg_conf = sum(stage1_probs) / len(stage1_probs) if stage1_probs else 0.0
+
+    area_trigger = aggregate_frac > area_threshold
+    panel_trigger = unique_panels >= panel_threshold
+    conf_trigger = avg_conf >= confidence_threshold
+
+    if not (area_trigger and panel_trigger and conf_trigger):
+        return {
+            **base_return,
+            "aggregate_frac": round(aggregate_frac, 4),
+            "unique_panels": unique_panels,
+            "avg_stage1_conf": round(avg_conf, 4),
+            "gates_passed": {
+                "area": area_trigger,
+                "panels": panel_trigger,
+                "confidence": conf_trigger,
+            },
+        }
+
+    top_two = sorted(groups.values(), key=lambda x: x[1], reverse=True)[:2]
+    promoted = []
+    for idx, _ in top_two:
+        current = instances[idx].get("severity")
+        if current != 4:
+            instances[idx]["severity_original"] = current
+            instances[idx]["severity"] = 4
+            promoted.append(idx)
+
+    return {
+        "applied": True,
+        "aggregate_frac": round(aggregate_frac, 4),
+        "unique_panels": unique_panels,
+        "avg_stage1_conf": round(avg_conf, 4),
+        "area_threshold": area_threshold,
+        "panel_threshold": panel_threshold,
+        "confidence_threshold": confidence_threshold,
+        "gates_passed": {"area": True, "panels": True, "confidence": True},
+        "promoted_indices": promoted,
+        "rule": "aggregate damage AND unique panels AND avg Stage 1 confidence must all pass thresholds -> promote top detection per panel_group (max 2) to severity 4",
+    }
+
+
 def find_image(image_dir, stem):
     for ext in (".jpg", ".jpeg", ".png", ".JPG", ".JPEG", ".PNG"):
         p = image_dir / f"{stem}{ext}"
@@ -133,8 +216,19 @@ def run_combined(combined_path, image_dir, coco_yolo, percentiles):
         severity_hist[sev] += 1
         per_image_denom[src] = denom_kind
 
+    all_instances = [i for i in data.get("instances", []) if i.get("source_image") is not None]
+    total_denom = sum(v for _, v in denom_cache.values() if v and v > 0)
+    override = apply_aggregate_severity_override(all_instances, total_denom)
+    if override["applied"]:
+        for idx in override["promoted_indices"]:
+            prev = all_instances[idx].get("severity_original")
+            if prev in severity_hist:
+                severity_hist[prev] -= 1
+            severity_hist[4] += 1
+
     data["severity_per_image_denominator"] = per_image_denom
     data["car_area_per_image_px"] = {k: v for k, v in car_area_cache.items()}
+    data["aggregate_severity_override"] = override
 
     with open(combined_path, "w") as f:
         json.dump(data, f, indent=2)
@@ -199,8 +293,17 @@ def main():
             inst["severity"] = sev
             severity_hist[sev] += 1
 
+        override = apply_aggregate_severity_override(data["instances"], denominator_area)
+        if override["applied"]:
+            for idx in override["promoted_indices"]:
+                prev = data["instances"][idx].get("severity_original")
+                if prev in severity_hist:
+                    severity_hist[prev] -= 1
+                severity_hist[4] += 1
+
         data["car_area_px"] = car_area
         data["severity_denominator"] = "car_area" if use_car else "image_area"
+        data["aggregate_severity_override"] = override
 
         out_path = out_dir / jp.name
         with open(out_path, "w") as f:

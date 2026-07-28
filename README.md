@@ -108,7 +108,7 @@ I'm keeping Stage 1 in the pipeline anyway for three reasons:
 
 Framing this as **"verification / second opinion"** rather than **"authoritative reclassification"** is the correct read of what the pipeline does.
 
-## Stage 3 — Severity (v1.2)
+## Stage 3 — Severity (v1.3)
 
 **Problem:** "How bad is this dent?" isn't answered by class or mask area alone. A large scratch on a small photo and a small scratch on a wide shot both have the same pixel count but very different real-world severity.
 
@@ -136,6 +136,26 @@ The reusable idea here is **tagged dual-calibration**, not "add a fallback". Whe
 | tire flat      |   219        |   287          |
 
 `image_area` sees ~2× the samples because it doesn't filter out no-car images. Image-area percentiles run systematically lower than car-area (background pixels inflate the denominator), which is expected — the two axes calibrate on their own scale.
+
+### Aggregate-severity override (v1.3)
+
+**The failure mode.** Class-normalized percentiles are inherently local — they compare each detection against its own class distribution. On a car with many different-class damage regions spread across the body, no single detection crosses p95 for its class, and severity 4 never fires. Empirically: a Gemini-generated catastrophic Golf case (6 unique panels, obvious total loss on visual inspection) was assigned max severity 3 across all detections. The Stage 5 compound-damage multiplier, which triggers on ≥2 sev-4 panel groups, then stayed dormant on exactly the cases it was designed to catch.
+
+**The extension.** After the per-instance bucket runs, a second pass checks for spread-damage patterns that the local percentiles can't see. The override fires only when **all three** signals align:
+
+- `aggregate_damage_fraction > 0.15` — 15%+ of the visible car surface shows damage (spread signal)
+- `unique_panel_groups ≥ 5` — damage clustered by Stage 4 into ≥5 physical panels (multi-panel signal)
+- `avg_stage1_confidence ≥ 0.6` — Stage 1 classifier is confident enough to trust its own labels (quality gate)
+
+When all three pass, the two largest detections per `panel_group_id` are promoted to severity 4. The Stage 5 compound-damage multiplier then engages naturally on the resulting ≥2 sev-4 panel groups.
+
+**Why AND, not OR.** An initial OR-based design triggered spuriously on close-up shots. Geometry-inflated aggregate fraction (because the car fills the frame) or Stage-4 over-splitting adjacent regions into multiple "panels" would each individually fire on legitimate single-corner damage. Requiring all three signals simultaneously filters the false positives.
+
+**Why the confidence gate.** Empirical test: a close-up of a single damaged fender produced 5 "panels" (Stage 4 over-splitting adjacent regions) with 80% Stage-1/Stage-2 class disagreement. Without a confidence gate, the override would have promoted 3 detections to sev-4 and stacked a ×1.5 compound multiplier on an image where the two classifiers can't even agree on what they're looking at. That's how heuristic patches produce worse outputs than doing nothing. The 0.6 confidence floor blocks it.
+
+**Combined-mode integration.** In multi-photo claims, the override runs **once** across the whole claim (not per-image), using the sum of per-image car areas as the denominator. This prevents double-promoting when the same physical damage appears in multiple photos.
+
+**Limitation.** The thresholds (0.15, 5, 0.6) are gut estimates calibrated on a handful of internal test cases, not a body-shop-quoted validation set. Post-ship work: sweep these against ground-truth repair quotes to defensibly set the numbers.
 
 ## Stage 4 — Panel embedding + duplicate collapse
 
@@ -549,7 +569,7 @@ python scripts/pipeline_end_to_end.py --image outputs/pipeline_demo/inputs
 
 ## What's next
 
-Done: Stage 3 severity (v1.2), Stage 4 panel embedding + duplicate collapse (AUROC 0.9997), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands), Stage 6 fraud head (EXIF + pHash + ELA aggregation).
+Done: Stage 3 severity (v1.3 with aggregate-severity override), Stage 4 panel embedding + duplicate collapse (AUROC 0.9997), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands), Stage 6 fraud head (EXIF + pHash + ELA aggregation).
 
 - **Production deployment.** FastAPI wrapper mounted with a Gradio frontend, single-process deploy on Hugging Face Spaces free CPU tier. Portfolio-visible endpoint with the full 6-stage pipeline live, plus a `/api/analyze` endpoint for programmatic access.
 - **Image quality gate (Stage 0 successor).** Small MobileNet that rejects garbage inputs (blur, non-car, extreme angle) before any of the six stages run. Cheap compute-save and reduces false fraud flags on unreadable images.
