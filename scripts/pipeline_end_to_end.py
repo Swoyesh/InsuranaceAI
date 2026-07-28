@@ -57,6 +57,10 @@ def parse_args():
                    help="YOLO min confidence to keep an instance")
     p.add_argument("--stage1-threshold", type=float, default=0.5,
                    help="stage 1 sigmoid threshold for positive class list")
+    p.add_argument("--combined-output", default=None,
+                   help="if set, run multi-photo mode: cluster ALL detections across "
+                        "images globally (same damage from different angles → one panel), "
+                        "and write ONE combined JSON at this path")
     return p.parse_args()
 
 
@@ -158,7 +162,7 @@ def draw_overlay(image_bgr, instances, alpha=0.45):
     return cv2.addWeighted(fill, alpha, canvas, 1 - alpha, 0)
 
 
-def process_image(image_path, yolo, stage1, stage4, device, args):
+def process_image(image_path, yolo, stage1, stage4, device, args, do_cluster=True):
     result = yolo(str(image_path), conf=args.yolo_conf, verbose=False)[0]
     img_bgr = cv2.imread(str(image_path))
     if img_bgr is None:
@@ -210,7 +214,7 @@ def process_image(image_path, yolo, stage1, stage4, device, args):
             })
 
     group_ids, merges = ([], [])
-    if stage4 is not None and instances:
+    if do_cluster and stage4 is not None and instances:
         group_ids, merges = cluster_panels(instances, args.stage4_sim_threshold)
         for idx, gid in enumerate(group_ids):
             instances[idx]["panel_group_id"] = int(gid)
@@ -279,28 +283,122 @@ def main():
         image_paths = [input_path]
     print(f"processing {len(image_paths)} image(s) → {out_dir}\n")
 
-    for p in image_paths:
-        print(f"→ {p.name}")
-        bundle = process_image(p, yolo, stage1, stage4, device, args)
-        if bundle is None:
-            continue
-        if not args.skip_fraud:
-            fraud = check_fraud(p)
-            bundle["fraud"] = fraud
-        write_outputs(out_dir, p, bundle)
-        n = len(bundle["instances"])
-        agree = sum(1 for i in bundle["instances"]
-                    if i["yolo_class"] == i["stage1_class"])
-        n_panels = len({i.get("panel_group_id") for i in bundle["instances"]}) if bundle["instances"] else 0
-        n_merges = len(bundle.get("panel_merges", []))
-        s4 = f", {n_panels} unique panels ({n_merges} merges)" if stage4 is not None else ""
-        fraud_note = ""
-        if "fraud" in bundle:
-            flag = " [FLAGGED]" if bundle["fraud"]["flagged"] else ""
-            fraud_note = f", fraud_score={bundle['fraud']['fraud_score']}{flag}"
-        print(f"  {n} instances, stage1↔yolo agreement {agree}/{n}{s4}{fraud_note}")
+    combined_mode = args.combined_output is not None
 
-    print(f"\ndone. outputs in {out_dir}")
+    if combined_mode:
+        # Multi-photo mode: process each image WITHOUT per-image Stage 4 clustering,
+        # then run cluster_panels once on the union of all detections so identical
+        # damage photographed from different angles collapses to one panel.
+        all_instances = []
+        per_image_bundles = []
+        per_image_fraud = []
+
+        for p in image_paths:
+            print(f"→ {p.name}")
+            bundle = process_image(p, yolo, stage1, stage4, device, args, do_cluster=False)
+            if bundle is None:
+                continue
+            if not args.skip_fraud:
+                fraud = check_fraud(p)
+                bundle["fraud"] = fraud
+                per_image_fraud.append({"image": p.name, **fraud})
+            # Tag each instance with its source image so downstream stages
+            # (severity uses per-image car area, cost aggregates globally) can
+            # look up the origin.
+            for local_idx, inst in enumerate(bundle["instances"]):
+                inst["source_image"] = p.name
+                inst["source_local_index"] = local_idx
+                all_instances.append(inst)
+            per_image_bundles.append((p, bundle))
+
+        # Global clustering
+        merges = []
+        if stage4 is not None and all_instances:
+            group_ids, merges = cluster_panels(all_instances, args.stage4_sim_threshold)
+            for idx, gid in enumerate(group_ids):
+                all_instances[idx]["panel_group_id"] = int(gid)
+                # Propagate the group id back into the per-image bundle so overlays
+                # can colour by panel group if desired later.
+                src = all_instances[idx]["source_image"]
+                local = all_instances[idx]["source_local_index"]
+                for pth, bundle in per_image_bundles:
+                    if pth.name == src:
+                        bundle["instances"][local]["panel_group_id"] = int(gid)
+                        break
+
+        # Write per-image overlays (so the UI can still show each photo)
+        for pth, bundle in per_image_bundles:
+            overlay = draw_overlay(bundle["image_bgr"], bundle["instances"])
+            cv2.imwrite(str(out_dir / f"{pth.stem}_overlay.jpg"), overlay)
+
+        # Aggregate fraud across images (max score wins — if any photo is suspicious,
+        # the claim is flagged).
+        combined_fraud = None
+        if per_image_fraud:
+            worst = max(per_image_fraud, key=lambda f: f.get("fraud_score", 0))
+            combined_fraud = {
+                **{k: v for k, v in worst.items() if k != "image"},
+                "worst_image": worst["image"],
+                "per_image": per_image_fraud,
+            }
+
+        # Strip runtime-only fields before dumping
+        json_instances = [
+            {k: v for k, v in inst.items() if k not in ("_mask", "_embedding")}
+            for inst in all_instances
+        ]
+        agree = sum(1 for i in all_instances if i["yolo_class"] == i["stage1_class"])
+        n_unique_panels = len({inst.get("panel_group_id") for inst in all_instances}) if all_instances else 0
+
+        combined = {
+            "combined": True,
+            "images": [pth.name for pth, _ in per_image_bundles],
+            "image_count": len(per_image_bundles),
+            "instance_count": len(json_instances),
+            "unique_panel_count": n_unique_panels,
+            "stage1_top1_agreement": f"{agree}/{len(json_instances)}" if json_instances else "0/0",
+            "panel_merges": merges,
+            "instances": json_instances,
+        }
+        if combined_fraud is not None:
+            combined["fraud"] = combined_fraud
+
+        combined_path = Path(args.combined_output)
+        combined_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(combined_path, "w") as f:
+            json.dump(combined, f, indent=2)
+
+        s4 = f", {n_unique_panels} unique panels ({len(merges)} cross-image merges)" if stage4 is not None else ""
+        fraud_note = ""
+        if combined_fraud is not None:
+            flag = " [FLAGGED]" if combined_fraud.get("flagged") else ""
+            fraud_note = f", worst fraud_score={combined_fraud.get('fraud_score')}{flag} (from {combined_fraud.get('worst_image')})"
+        print(f"\ncombined: {len(json_instances)} total instances across {len(per_image_bundles)} images{s4}{fraud_note}")
+        print(f"combined JSON → {combined_path}")
+        print(f"per-image overlays → {out_dir}")
+    else:
+        for p in image_paths:
+            print(f"→ {p.name}")
+            bundle = process_image(p, yolo, stage1, stage4, device, args)
+            if bundle is None:
+                continue
+            if not args.skip_fraud:
+                fraud = check_fraud(p)
+                bundle["fraud"] = fraud
+            write_outputs(out_dir, p, bundle)
+            n = len(bundle["instances"])
+            agree = sum(1 for i in bundle["instances"]
+                        if i["yolo_class"] == i["stage1_class"])
+            n_panels = len({i.get("panel_group_id") for i in bundle["instances"]}) if bundle["instances"] else 0
+            n_merges = len(bundle.get("panel_merges", []))
+            s4 = f", {n_panels} unique panels ({n_merges} merges)" if stage4 is not None else ""
+            fraud_note = ""
+            if "fraud" in bundle:
+                flag = " [FLAGGED]" if bundle["fraud"]["flagged"] else ""
+                fraud_note = f", fraud_score={bundle['fraud']['fraud_score']}{flag}"
+            print(f"  {n} instances, stage1↔yolo agreement {agree}/{n}{s4}{fraud_note}")
+
+        print(f"\ndone. outputs in {out_dir}")
 
 
 if __name__ == "__main__":

@@ -56,77 +56,105 @@ def _run(cmd: list[str], step_name: str) -> None:
         )
 
 
-def run_full_pipeline(image_path: Path) -> dict[str, Any]:
-    """Run all 6 stages on one image. Returns dict with pipeline JSON + overlay path."""
+def run_full_pipeline(image_paths: list[Path]) -> dict[str, Any]:
+    """Run all 6 stages on one OR multiple images.
+
+    Multi-photo mode: Stage 4 clusters detections ACROSS images, so the same
+    physical damage photographed from multiple angles collapses to one panel
+    and is only priced once by the (panel_group_id, yolo_class) dedup.
+
+    Returns: {"data": <combined JSON>, "overlay_paths": [<jpg paths>]}.
+    """
+    if not image_paths:
+        raise ValueError("no images provided")
+
     with tempfile.TemporaryDirectory(prefix="damage_ai_") as workdir:
         workdir = Path(workdir)
         inputs_dir = workdir / "inputs"
         inputs_dir.mkdir()
 
-        # Stage the input where the pipeline expects to find images
-        local_image = inputs_dir / image_path.name
-        shutil.copy(image_path, local_image)
+        for src in image_paths:
+            shutil.copy(src, inputs_dir / src.name)
 
-        # Stages 1, 2, 4, 6 (also writes overlay)
+        combined_json_path = workdir / "combined_instances.json"
+
+        # Stages 1, 2, 4, 6 in combined mode (per-image overlays + one combined JSON)
         _run(
             [PYTHON, str(PIPELINE_SCRIPT),
              "--image", str(inputs_dir),
              "--out-dir", str(workdir),
+             "--combined-output", str(combined_json_path),
              "--device", "cpu"],
-            "pipeline_end_to_end (stages 1/2/4/6)",
+            "pipeline_end_to_end (combined stages 1/2/4/6)",
         )
 
-        # Stage 3 severity — needs image-dir pointer alongside json-dir
+        # Stage 3 severity — combined mode caches car area per source image
         _run(
             [PYTHON, str(SEVERITY_SCRIPT),
-             "--json-dir", str(workdir),
+             "--combined-json", str(combined_json_path),
              "--image-dir", str(inputs_dir)],
-            "severity_v1 (stage 3)",
+            "severity_v1 (stage 3, combined)",
         )
 
-        # Stage 5 cost
+        # Stage 5 cost — dedup by (panel, class) now spans images
         _run(
             [PYTHON, str(COST_SCRIPT),
-             "--json-dir", str(workdir)],
-            "cost_v1 (stage 5)",
+             "--combined-json", str(combined_json_path)],
+            "cost_v1 (stage 5, combined)",
         )
 
-        # Collect result — the pipeline names JSONs <stem>_instances.json
-        stem = image_path.stem
-        json_path = workdir / f"{stem}_instances.json"
-        overlay_path = workdir / f"{stem}_overlay.jpg"
-        if not json_path.exists():
-            raise FileNotFoundError(f"expected pipeline output missing: {json_path.name}")
+        if not combined_json_path.exists():
+            raise FileNotFoundError("combined pipeline output missing")
 
-        with open(json_path) as f:
+        with open(combined_json_path) as f:
             result = json.load(f)
 
-        # Copy overlay out of the tempdir so caller can display it after cleanup
-        persistent_overlay = None
-        if overlay_path.exists():
-            persistent_overlay = REPO_ROOT / "outputs" / "gradio_last_overlay.jpg"
-            persistent_overlay.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(overlay_path, persistent_overlay)
+        # Copy per-image overlays out of the tempdir so Gradio can display them
+        persistent_overlays = []
+        overlay_root = REPO_ROOT / "outputs" / "gradio_last_run"
+        overlay_root.mkdir(parents=True, exist_ok=True)
+        # Clear previous run so stale files don't linger
+        for f in overlay_root.glob("*_overlay.jpg"):
+            f.unlink(missing_ok=True)
+        for src in image_paths:
+            src_overlay = workdir / f"{src.stem}_overlay.jpg"
+            if src_overlay.exists():
+                dst = overlay_root / f"{src.stem}_overlay.jpg"
+                shutil.copy(src_overlay, dst)
+                persistent_overlays.append(str(dst))
 
-    return {"data": result, "overlay_path": str(persistent_overlay) if persistent_overlay else None}
+    return {"data": result, "overlay_paths": persistent_overlays}
 
 
 def _format_summary(result: dict) -> str:
     """Detailed audit-style summary with explanation of every number."""
     parts = []
+    is_combined = bool(result.get("combined"))
 
     # --- Overview ------------------------------------------------------------
     n_instances = result.get("instance_count", 0)
     n_panels = result.get("unique_panel_count", n_instances)
     n_merges = len(result.get("panel_merges", []))
+    n_images = result.get("image_count", 1)
     parts.append("### Overview")
     overview = [
         f"| Metric | Value |",
         f"| --- | --- |",
+    ]
+    if is_combined:
+        overview.append(f"| Photos in this claim | {n_images} |")
+    overview.extend([
         f"| Damage detections (Stage 2) | {n_instances} |",
         f"| Unique panels after Stage 4 merge | {n_panels} |",
-        f"| Panels merged by embedding similarity | {n_merges} |",
-    ]
+        f"| Cross-image / cross-detection merges | {n_merges} |" if is_combined
+            else f"| Panels merged by embedding similarity | {n_merges} |",
+    ])
+    dedup = result.get("stage4_dedup", {})
+    if dedup.get("dropped_count"):
+        overview.append(
+            f"| Duplicates dropped by Stage 4 dedup | {dedup['dropped_count']} "
+            f"(same panel, same class → kept highest-confidence) |"
+        )
     if result.get("total_estimated_cost_usd") is not None:
         low = result.get("total_cost_low_usd")
         high = result.get("total_cost_high_usd")
@@ -137,17 +165,21 @@ def _format_summary(result: dict) -> str:
     if "fraud" in result:
         f = result["fraud"]
         verdict = "FLAGGED for review" if f.get("flagged") else "clean"
-        overview.append(f"| Fraud verdict | {verdict} (score {f['fraud_score']:.3f}, threshold {f['flag_threshold']}) |")
+        worst = f" (worst photo: {f['worst_image']})" if f.get("worst_image") else ""
+        overview.append(f"| Fraud verdict | {verdict} (score {f['fraud_score']:.3f}, threshold {f['flag_threshold']}){worst} |")
     parts.append("\n".join(overview))
 
     # --- Per-panel damage breakdown ------------------------------------------
     instances = result.get("instances", [])
     if instances:
         parts.append("### Damage breakdown (per detection)")
-        rows = [
-            "| # | Class (YOLO) | Class (Stage 1 review) | Severity | Est. cost | Panel |",
-            "| --- | --- | --- | --- | --- | --- |",
-        ]
+        if is_combined:
+            header = "| # | Photo | Class (YOLO) | Class (Stage 1 review) | Severity | Est. cost | Panel | Counted? |"
+            sep = "| --- | --- | --- | --- | --- | --- | --- | --- |"
+        else:
+            header = "| # | Class (YOLO) | Class (Stage 1 review) | Severity | Est. cost | Panel | Counted? |"
+            sep = "| --- | --- | --- | --- | --- | --- | --- |"
+        rows = [header, sep]
         for i, inst in enumerate(instances):
             yolo_class = inst.get("yolo_class", "?")
             yolo_conf = inst.get("yolo_conf", 0)
@@ -156,13 +188,42 @@ def _format_summary(result: dict) -> str:
             sev = inst.get("severity", "?")
             cost = inst.get("estimated_cost_usd")
             panel = inst.get("panel_group_id", "?")
+            counted = inst.get("counted_in_total", True)
             cost_str = f"\\${cost:,.0f}" if isinstance(cost, (int, float)) else "—"
+            if not counted:
+                cost_str = f"~~{cost_str}~~"  # strikethrough for dedup-dropped
             agreement = "✓" if yolo_class == s1_class else "✗ disagreement"
             s1_display = f"{s1_class} ({s1_prob:.2f}) {agreement}"
-            rows.append(
-                f"| {i} | {yolo_class} ({yolo_conf:.2f}) | {s1_display} | {sev} | {cost_str} | {panel} |"
-            )
+            counted_tag = "yes" if counted else "no (dedup)"
+            if is_combined:
+                photo = inst.get("source_image", "?")
+                rows.append(
+                    f"| {i} | {photo} | {yolo_class} ({yolo_conf:.2f}) | {s1_display} | {sev} | {cost_str} | {panel} | {counted_tag} |"
+                )
+            else:
+                rows.append(
+                    f"| {i} | {yolo_class} ({yolo_conf:.2f}) | {s1_display} | {sev} | {cost_str} | {panel} | {counted_tag} |"
+                )
         parts.append("\n".join(rows))
+
+        # Show dedup detail if anything was dropped
+        dedup = result.get("stage4_dedup", {})
+        if dedup.get("dropped_count"):
+            parts.append("### Why Stage 4 dedup dropped detections")
+            dedup_intro = (
+                "When Stage 4 clusters multiple detections onto the same panel AND they share "
+                "the same YOLO class, they represent the same physical damage detected redundantly "
+                "(especially common when the same panel is photographed from multiple angles). "
+                "The highest-confidence detection is kept for cost; the rest are marked below."
+            )
+            parts.append(dedup_intro)
+            dedup_rows = ["| Dropped # | Class | Panel | Kept # | Reason |", "| --- | --- | --- | --- | --- |"]
+            for d in dedup["dropped"]:
+                dedup_rows.append(
+                    f"| {d.get('dropped_index')} | {d.get('dropped_class', '?')} | {d.get('panel_group_id', '?')} "
+                    f"| {d.get('kept_index')} | {d.get('reason', '?')} |"
+                )
+            parts.append("\n".join(dedup_rows))
 
     # --- Cost breakdown explanation ------------------------------------------
     if result.get("total_estimated_cost_usd") is not None:
@@ -187,6 +248,30 @@ def _format_summary(result: dict) -> str:
                     f"(source: `{info.get('inflation_source', '?')}`, series `{info.get('meta', {}).get('series_id', '?')}`)"
                 )
         parts.append("\n".join(explain))
+
+        # Compound-damage multiplier — only shown when it actually fired
+        compound = result.get("compound_damage", {})
+        mult = compound.get("multiplier", 1.0)
+        if mult > 1.0:
+            base_total = result.get("base_estimated_cost_usd", 0)
+            final_total = result.get("total_estimated_cost_usd", 0)
+            severe_ids = compound.get("severe_panel_group_ids", [])
+            severe_ids_str = ", ".join(str(i) for i in severe_ids)
+            parts.append("### Compound-damage multiplier applied")
+            compound_lines = [
+                f"Per-instance costs sum to **\\${base_total:,.0f}**, but real body-shop repairs cost more than the sum of parts when severe damage spans multiple panels. Extra work not captured by per-instance rates: paint blend into adjacent panels, frame/structural alignment, ADAS recalibration, hidden-damage supplements after teardown.",
+                "",
+                f"| Item | Value |",
+                f"| --- | --- |",
+                f"| Panels with severity-4 damage | {compound.get('severe_panel_group_count', 0)} (panel groups: {severe_ids_str}) |",
+                f"| Multiplier applied | ×{mult} |",
+                f"| Rule | {compound.get('rule', '?')} |",
+                f"| Base total (sum of per-instance costs) | \\${base_total:,.0f} |",
+                f"| **Adjusted total** | **\\${final_total:,.0f}** |",
+                "",
+                "_Multiplier magnitudes (×1.2, ×1.5) are conservative gut estimates; real-world compound multipliers for catastrophic multi-panel damage can go higher. See README operating envelope for known limits._",
+            ]
+            parts.append("\n".join(compound_lines))
 
         # Uncertainty breakdown
         if cost_uncertainty:
@@ -270,32 +355,43 @@ def _format_summary(result: dict) -> str:
 
 # --- Gradio side --------------------------------------------------------------
 
-def analyze_for_gradio(image):
-    """Gradio callback. Receives a PIL image or file path, returns UI outputs."""
-    if image is None:
-        return None, "Upload an image to begin.", "{}"
+def analyze_for_gradio(files):
+    """Gradio callback. Receives a list of file objects (multi-photo), returns UI outputs."""
+    if not files:
+        return [], "Upload one or more photos to begin.", "{}"
 
-    # Gradio can hand us either a PIL image or a filepath depending on component config.
-    # Normalise: always save to a temp file so the pipeline scripts can read it.
-    with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-    if isinstance(image, str):
-        shutil.copy(image, tmp_path)
-    else:
-        img = image if isinstance(image, Image.Image) else Image.open(image)
-        img.convert("RGB").save(tmp_path, "JPEG")
+    # Normalise input to a list of file paths — gr.File(file_count='multiple') returns a list.
+    if not isinstance(files, list):
+        files = [files]
+
+    staged_paths = []
+    for i, f in enumerate(files):
+        src_path = f.name if hasattr(f, "name") else f  # gr.File yields temp-file objects with .name
+        src = Path(src_path)
+        suffix = src.suffix.lower() or ".jpg"
+        # Give each upload a stable stem so overlays and JSON references match
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False, prefix=f"upload{i:02d}_") as tmp:
+            tmp_path = Path(tmp.name)
+        # Re-encode to JPEG for consistency (Gradio may hand us HEIC etc.)
+        try:
+            img = Image.open(src).convert("RGB")
+            img.save(tmp_path, "JPEG")
+        except Exception:
+            shutil.copy(src, tmp_path)
+        staged_paths.append(tmp_path)
 
     try:
-        result = run_full_pipeline(tmp_path)
+        result = run_full_pipeline(staged_paths)
     except Exception as e:
-        return None, f"❌ Pipeline failed:\n\n```\n{e}\n```", "{}"
+        return [], f"❌ Pipeline failed:\n\n```\n{e}\n```", "{}"
     finally:
-        tmp_path.unlink(missing_ok=True)
+        for p in staged_paths:
+            p.unlink(missing_ok=True)
 
-    overlay = result["overlay_path"]
+    overlays = result["overlay_paths"]
     summary = _format_summary(result["data"])
     raw_json = json.dumps(result["data"], indent=2, default=str)
-    return overlay, summary, raw_json
+    return overlays, summary, raw_json
 
 
 CUSTOM_CSS = """
@@ -400,12 +496,12 @@ CUSTOM_CSS = """
 HEADER_HTML = """
 <div id="header-block">
     <h1>Insurance Damage AI</h1>
-    <p>Upload a photo of a damaged car. A 6-stage computer vision pipeline segments the damage, cross-validates the damage type, buckets severity, estimates repair cost with an uncertainty band, collapses duplicate detections, and checks the image for fraud signals.</p>
+    <p>Upload one or more photos of a damaged car (multiple angles of the same claim are welcome). A 6-stage CV pipeline segments the damage, cross-validates the damage type, buckets severity, estimates repair cost with an uncertainty band, collapses duplicate detections across photos, and checks the images for fraud signals.</p>
     <div id="stages-badge">
         <span>Damage classifier</span>
         <span>Instance segmentation</span>
         <span>Severity bucketing</span>
-        <span>Panel embedding</span>
+        <span>Panel embedding (cross-photo)</span>
         <span>Cost estimator</span>
         <span>Fraud head</span>
     </div>
@@ -423,11 +519,11 @@ with gr.Blocks(title="Insurance Damage AI") as demo:
         with gr.Row(equal_height=False):
             with gr.Column(scale=1):
                 gr.Markdown("**Input**", elem_classes=["section-label"])
-                input_image = gr.Image(
-                    type="pil",
-                    label="Upload a damaged car photo",
-                    height=380,
-                    sources=["upload", "clipboard"],
+                input_files = gr.File(
+                    label="Upload one or more photos (multi-angle of the same claim)",
+                    file_count="multiple",
+                    file_types=["image"],
+                    height=200,
                 )
                 run_btn = gr.Button(
                     "Run full pipeline →",
@@ -436,11 +532,13 @@ with gr.Blocks(title="Insurance Damage AI") as demo:
                 )
 
             with gr.Column(scale=1):
-                gr.Markdown("**Damage overlay**", elem_classes=["section-label"])
-                output_overlay = gr.Image(
+                gr.Markdown("**Damage overlays (per photo)**", elem_classes=["section-label"])
+                output_overlay = gr.Gallery(
                     label="Stages 1 + 2 + 4 output",
-                    type="filepath",
+                    columns=2,
                     height=380,
+                    object_fit="contain",
+                    preview=True,
                 )
 
         gr.Markdown("**Analysis results**", elem_classes=["section-label"])
@@ -460,7 +558,7 @@ with gr.Blocks(title="Insurance Damage AI") as demo:
 
     run_btn.click(
         fn=analyze_for_gradio,
-        inputs=input_image,
+        inputs=input_files,
         outputs=[output_overlay, output_summary, output_json],
         api_name="analyze",
     )
@@ -476,18 +574,23 @@ app = FastAPI(
 
 
 @app.post("/api/analyze")
-async def api_analyze(image: UploadFile = File(...)):
-    """Programmatic endpoint. POST an image file, get the full pipeline JSON back."""
-    suffix = Path(image.filename or "upload.jpg").suffix or ".jpg"
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-        tmp_path.write_bytes(await image.read())
+async def api_analyze(images: list[UploadFile] = File(...)):
+    """Programmatic endpoint. POST one or more image files (form field name 'images'),
+    get the combined multi-photo pipeline JSON back."""
+    staged = []
     try:
-        result = run_full_pipeline(tmp_path)
+        for i, uf in enumerate(images):
+            suffix = Path(uf.filename or f"upload{i}.jpg").suffix or ".jpg"
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False, prefix=f"upload{i:02d}_") as tmp:
+                tmp_path = Path(tmp.name)
+                tmp_path.write_bytes(await uf.read())
+            staged.append(tmp_path)
+        result = run_full_pipeline(staged)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        tmp_path.unlink(missing_ok=True)
+        for p in staged:
+            p.unlink(missing_ok=True)
     return result["data"]
 
 

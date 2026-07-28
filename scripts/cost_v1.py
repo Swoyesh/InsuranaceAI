@@ -38,6 +38,11 @@ def parse_args():
     p.add_argument(
         "--out-dir", default=None, help="if omitted, JSON files are updated in place"
     )
+    p.add_argument(
+        "--combined-json", default=None,
+        help="if set, process a single combined multi-photo JSON at this path "
+             "(dedup by (panel_group_id, yolo_class) naturally spans images)",
+    )
     return p.parse_args()
 
 
@@ -85,6 +90,100 @@ def cost_for_instance(inst, adjusted_base, sev_multipliers):
     if mult is None:
         return None, True
     return round(base * mult, 2), sev is None
+
+
+def stage4_dedup(instances):
+    """Give Stage 4 a causal role in cost: within each panel_group, if the same
+    yolo_class is detected more than once, treat the redundant detections as the
+    same underlying damage and keep only the highest-confidence one. Detections
+    with different classes on the same panel remain (distinct damage types on
+    one panel — e.g., dent + paint scratch + broken lamp — are separately priced
+    by real body shops).
+
+    This also generalises to the multi-photo case (same damage photographed from
+    multiple angles produces high-cosine embeddings → Stage 4 clusters them →
+    dedup keeps a single representative cost instead of N-times-counting).
+
+    Returns a set of active instance indices (kept for cost) and a log of
+    dropped indices with reason.
+    """
+    best_by_key = {}  # (panel_group_id, yolo_class) -> instance index
+    drop_log = []
+
+    for i, inst in enumerate(instances):
+        pg = inst.get("panel_group_id")
+        cls = inst.get("yolo_class")
+        conf = inst.get("yolo_conf", 0.0) or 0.0
+        if pg is None or cls is None:
+            best_by_key[("__solo__", i)] = i  # keep as-is if no grouping info
+            continue
+        key = (pg, cls)
+        if key not in best_by_key:
+            best_by_key[key] = i
+            continue
+        prev_idx = best_by_key[key]
+        prev_conf = instances[prev_idx].get("yolo_conf", 0.0) or 0.0
+        if conf > prev_conf:
+            drop_log.append({
+                "dropped_index": prev_idx,
+                "dropped_class": cls,
+                "kept_index": i,
+                "panel_group_id": pg,
+                "reason": f"lower yolo_conf ({prev_conf:.2f}) than detection {i} ({conf:.2f}) on same panel and class",
+            })
+            best_by_key[key] = i
+        else:
+            drop_log.append({
+                "dropped_index": i,
+                "dropped_class": cls,
+                "kept_index": prev_idx,
+                "panel_group_id": pg,
+                "reason": f"lower yolo_conf ({conf:.2f}) than detection {prev_idx} ({prev_conf:.2f}) on same panel and class",
+            })
+
+    active_indices = set(best_by_key.values())
+    return active_indices, drop_log
+
+
+def compute_compound_multiplier(instances):
+    """Body-shop reality: severe damage on 2+ panels costs more than the sum of parts.
+
+    Extra work not captured by per-instance rates: paint blending into adjacent
+    panels, frame/structural alignment, hidden damage supplements, ADAS recalibration.
+    We count unique panel groups (not raw detections) containing at least one
+    severity-4 instance, so duplicate/split detections on the same panel don't
+    inflate the trigger.
+
+    Magnitudes are conservative gut estimates; real-world multipliers for
+    catastrophic multi-panel damage can go higher.
+    """
+    severe_panel_groups = set()
+    for inst in instances:
+        sev = inst.get("severity")
+        try:
+            sev_int = int(sev) if sev is not None else None
+        except (TypeError, ValueError):
+            sev_int = None
+        if sev_int == 4:
+            pg = inst.get("panel_group_id")
+            if pg is not None:
+                severe_panel_groups.add(pg)
+
+    n = len(severe_panel_groups)
+    if n >= 3:
+        multiplier = 1.5
+    elif n == 2:
+        multiplier = 1.2
+    else:
+        multiplier = 1.0
+
+    return multiplier, {
+        "multiplier": multiplier,
+        "severe_panel_group_count": n,
+        "severe_panel_group_ids": sorted(severe_panel_groups),
+        "rule": "2 severe panel groups -> x1.2, 3+ -> x1.5, else x1.0",
+        "trigger_severity": 4,
+    }
 
 
 def compute_uncertainty_k(data, cost_meta):
@@ -138,11 +237,51 @@ def compute_uncertainty_k(data, cost_meta):
     return k, breakdown
 
 
+def process_data(data, adjusted_base, sev_multipliers, cost_meta):
+    """Cost + dedup + compound multiplier on one JSON payload (single-image or
+    combined multi-photo). Mutates and returns `data`."""
+    active_indices, drop_log = stage4_dedup(data["instances"])
+
+    image_total = 0.0
+    image_uncertain = False
+    for i, inst in enumerate(data["instances"]):
+        cost, uncertain = cost_for_instance(inst, adjusted_base, sev_multipliers)
+        inst["estimated_cost_usd"] = cost
+        inst["cost_uncertain"] = uncertain
+        counted = i in active_indices
+        inst["counted_in_total"] = counted
+        if counted and cost is not None:
+            image_total += cost
+        if counted and uncertain:
+            image_uncertain = True
+
+    # Compound multiplier ignores dropped duplicates
+    active_instances = [data["instances"][i] for i in active_indices]
+    compound_mult, compound_meta = compute_compound_multiplier(active_instances)
+    adjusted_total = image_total * compound_mult
+
+    data["stage4_dedup"] = {
+        "kept_count": len(active_indices),
+        "dropped_count": len(drop_log),
+        "dropped": drop_log,
+        "rule": "within each panel_group, keep highest-confidence detection per yolo_class",
+    }
+    data["base_estimated_cost_usd"] = round(image_total, 2)
+    data["compound_damage"] = compound_meta
+    data["total_estimated_cost_usd"] = round(adjusted_total, 2)
+    data["cost_uncertain"] = image_uncertain
+    data["cost_meta"] = cost_meta
+
+    k, uncertainty = compute_uncertainty_k(data, cost_meta)
+    data["total_cost_low_usd"] = round(adjusted_total * (1 - k), 2)
+    data["total_cost_high_usd"] = round(adjusted_total * (1 + k), 2)
+    data["cost_uncertainty"] = uncertainty
+
+    return data, k, compound_mult, compound_meta, image_uncertain
+
+
 def main():
     args = parse_args()
-    json_dir = Path(args.json_dir)
-    out_dir = Path(args.out_dir) if args.out_dir else json_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     with open(args.rates) as f:
         cfg = json.load(f)
@@ -152,8 +291,6 @@ def main():
         cfg, args.region, today
     )
 
-    json_files = sorted(json_dir.glob("*_instances.json"))
-    print(f"found {len(json_files)} pipeline JSON files")
     print(f"region={args.region} ({cost_meta['region_factor']})  per-class inflation:")
     for cls, ci in cost_meta["class_inflation"].items():
         series_id = ci["meta"].get("series_id", "-")
@@ -162,39 +299,67 @@ def main():
         )
     print()
 
+    if args.combined_json is not None:
+        combined_path = Path(args.combined_json)
+        with open(combined_path) as f:
+            data = json.load(f)
+
+        data, k, compound_mult, compound_meta, image_uncertain = process_data(
+            data, adjusted_base, sev_multipliers, cost_meta
+        )
+
+        with open(combined_path, "w") as f:
+            json.dump(data, f, indent=2)
+
+        flag = " [UNCERTAIN]" if image_uncertain else ""
+        mult_tag = (
+            f" [compound x{compound_mult} on {compound_meta['severe_panel_group_count']} panels]"
+            if compound_mult > 1.0
+            else ""
+        )
+        dedup = data.get("stage4_dedup", {})
+        dedup_tag = f" [dedup dropped {dedup.get('dropped_count', 0)}]" if dedup.get("dropped_count") else ""
+        n = data.get("instance_count", 0)
+        n_img = data.get("image_count", 1)
+        print(
+            f"  combined ({n_img} img, {n} instances) -> ${data['total_estimated_cost_usd']:,.2f} "
+            f"(±{k*100:.1f}%: ${data['total_cost_low_usd']:,.2f} - ${data['total_cost_high_usd']:,.2f})"
+            f"{flag}{mult_tag}{dedup_tag}"
+        )
+        return
+
+    json_dir = Path(args.json_dir)
+    out_dir = Path(args.out_dir) if args.out_dir else json_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    json_files = sorted(json_dir.glob("*_instances.json"))
+    print(f"found {len(json_files)} pipeline JSON files")
+
     for jp in json_files:
         with open(jp) as f:
             data = json.load(f)
 
-        image_total = 0.0
-        image_uncertain = False
-        for inst in data["instances"]:
-            cost, uncertain = cost_for_instance(inst, adjusted_base, sev_multipliers)
-            inst["estimated_cost_usd"] = cost
-            inst["cost_uncertain"] = uncertain
-            if cost is not None:
-                image_total += cost
-            if uncertain:
-                image_uncertain = True
-
-        data["total_estimated_cost_usd"] = round(image_total, 2)
-        data["cost_uncertain"] = image_uncertain
-        data["cost_meta"] = cost_meta
-
-        k, uncertainty = compute_uncertainty_k(data, cost_meta)
-        data["total_cost_low_usd"] = round(image_total * (1 - k), 2)
-        data["total_cost_high_usd"] = round(image_total * (1 + k), 2)
-        data["cost_uncertainty"] = uncertainty
+        data, k, compound_mult, compound_meta, image_uncertain = process_data(
+            data, adjusted_base, sev_multipliers, cost_meta
+        )
 
         out_path = out_dir / jp.name
         with open(out_path, "w") as f:
             json.dump(data, f, indent=2)
 
         flag = " [UNCERTAIN]" if image_uncertain else ""
+        mult_tag = (
+            f" [compound x{compound_mult} on {compound_meta['severe_panel_group_count']} panels]"
+            if compound_mult > 1.0
+            else ""
+        )
+        dedup = data.get("stage4_dedup", {})
+        dedup_tag = f" [dedup dropped {dedup.get('dropped_count', 0)}]" if dedup.get("dropped_count") else ""
         n = data["instance_count"]
         print(
             f"  {jp.name}: {n} instances -> ${data['total_estimated_cost_usd']:,.2f} "
-            f"(±{k*100:.1f}%: ${data['total_cost_low_usd']:,.2f} - ${data['total_cost_high_usd']:,.2f}){flag}"
+            f"(±{k*100:.1f}%: ${data['total_cost_low_usd']:,.2f} - ${data['total_cost_high_usd']:,.2f})"
+            f"{flag}{mult_tag}{dedup_tag}"
         )
 
 
