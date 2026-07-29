@@ -473,6 +473,60 @@ Every CarDD demo image is correctly flagged — not because the model got lucky,
 
 The three-signal architecture is what makes this defensible. An attacker who strips EXIF still trips pHash if they used a known image. An attacker who uses an original photo still trips EXIF if they edited it in Photoshop. And when both fail, ELA still occasionally catches the paste. Different failure modes, aggregated into one number.
 
+### AI-footprint rule — closing the sub-threshold leak
+
+The three-signal design has one empirical failure mode. An AI-generated car damage image (Midjourney, Gemini, Stable Diffusion, etc.) hits:
+
+- **NO_EXIF** → exif contribution = 0.55 × 0.9 = 0.495
+- **pHash = 0** (novel content, no reference match) → 0.0
+- **ELA = 0** (PNG output has no JPEG compression artifacts to analyze) → 0.0
+
+Aggregate: **0.495** — 0.005 short of the 0.5 flag threshold. The signals individually can't distinguish "AI-generated fake" from "phone photo with EXIF stripped by messaging," but the three-signal *combination* is a distinctive fingerprint that neither of those legitimate cases fully matches.
+
+`src/fraud/aggregate.py` applies a post-sum bump when all three fingerprint conditions co-occur:
+
+```
+if NO_EXIF flag present
+AND phash_score == 0
+AND (ela_score == 0 OR file extension is .png)
+→ fraud_score += 0.10 (capped at 1.0)
+```
+
+The "OR PNG" clause matters because PNG files can't legitimately produce non-zero ELA (ELA analyzes JPEG compression); without it the rule would only fire on files where ELA happened to score exactly 0.
+
+The rule is a rule, not a fourth weighted signal, because it captures a joint pattern rather than a single independent measurement. Adding it as a post-sum bump keeps the existing weight math and the audit trail transparent — the JSON records the weighted sum, the bump amount, which conditions were met, and the final capped score.
+
+**Empirical validation:** the same 0.495 leak case → after bump = **0.595, FLAGGED**. Confirmed on Gemini-generated multi-photo test claims that were previously slipping through.
+
+**What the rule doesn't catch:** an AI-generated image saved as a JPEG with plausible fake EXIF injected. That's a separate, harder problem — a real production build would want an ML-based AI-image detector alongside this rule, not instead of it. The rule closes a specific empirical leak observed on current-gen consumer AI tools that default to PNG output.
+
+### Vehicle-consistency hard gate — the multi-photo fraud vector
+
+Multi-photo claims introduce a fraud pattern that no per-image signal can catch: two of the photos are real, one is a different-car photo with pre-existing damage lifted from somewhere else. The three per-image signals each see legitimate-looking data; the fraud only emerges at the *claim* level, when you compare photos to each other and notice they're not the same vehicle.
+
+`src/fraud/vehicle_consistency.py` handles this as a **hard gate** — not a weighted signal contributing to the fraud score, but a binary override that rejects the claim outright when it fires:
+
+1. **Whole-car detection.** COCO YOLO (`yolov8s-seg.pt`, classes 2=car / 7=truck) runs on each photo. The largest car bounding box wins. When no car is detected — close-up damage crops, unusual angles — the model falls back to embedding the whole image, and the JSON records a fallback note so downstream reviewers know the similarity is less reliable.
+2. **Vehicle re-identification embeddings.** Each car crop passes through the VeRi-776 pretrained ResNet50 (`checkpoints/same_part_detection/model.pth.tar-30` — the same file reused from Stage 4, since the same VeRi checkpoint doubles as a whole-vehicle ReID model). Output is a 2048-dim L2-normalized embedding per photo.
+3. **Pairwise cosine similarity.** Full N×N matrix computed across all photos in the claim. If **any** pair drops below the threshold, the gate fires.
+4. **Hard-gate action.** `fraud_score` is forced to 1.0 (regardless of the weighted-signal score), `flagged = true`, and the verdict text flips from "FLAGGED for review" to **"REJECTED — different vehicles detected"**. The offending pair and its cosine value are surfaced in the audit block.
+
+**Threshold: 0.80.** Calibrated on the following empirical data:
+
+| Pair | Cosine similarity |
+| :--- | ---: |
+| Same car, cross-angle (front-quarter ↔ side) | 0.908 |
+| Different car (wide shot) vs same car photo A | 0.776 |
+| Different car (wide shot) vs same car photo B | 0.856 |
+
+Same-car margin above threshold: **+0.108**. Diff-car margin below (worst case): **−0.024** on the closer pair. Tight — but the gate fires if *any* pair breaks the threshold, so a single below-threshold pair (0.776) is enough to trigger rejection even when the other diff-car pair (0.856) sneaks above.
+
+**Honest calibration limitation.** n=1 same-car cross-angle, n=2 different-car pairs. A production deployment should sweep the threshold on 20+ pairs of each category — same-car same-view, same-car cross-angle (day/night, front/rear), different-car (color-matched, model-matched, and mismatched). The current threshold is a defensible starting point on a small dataset; it is not statistically validated.
+
+**Known limitation: close-up photos degrade the signal.** If one photo in the claim is a close-up damage shot with no full car visible, COCO YOLO won't find a car and the model falls back to embedding the whole image. Similarity in that case is measuring "damage close-up ↔ full car" which is a different distribution than "car ↔ car" and can produce misleadingly low similarity even between photos of the same vehicle. The fallback note in the JSON warns downstream reviewers when this happens; long-term fix is either a separate close-up classifier or a per-photo weighting scheme.
+
+The gate is single-image-safe: claims with fewer than 2 photos short-circuit and return `triggered = false` by definition. Nothing to compare against, nothing to reject.
+
 ## Repo structure
 
 ```
@@ -569,7 +623,7 @@ python scripts/pipeline_end_to_end.py --image outputs/pipeline_demo/inputs
 
 ## What's next
 
-Done: Stage 3 severity (v1.3 with aggregate-severity override), Stage 4 panel embedding + duplicate collapse (AUROC 0.9997), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands), Stage 6 fraud head (EXIF + pHash + ELA aggregation).
+Done: Stage 3 severity (v1.3 with aggregate-severity override), Stage 4 panel embedding + duplicate collapse (AUROC 0.9997), Stage 5 cost estimator (v1.3 with per-class FRED inflation + uncertainty bands), Stage 6 fraud head (EXIF + pHash + ELA aggregation + AI-footprint rule + vehicle-consistency hard gate).
 
 - **Production deployment.** FastAPI wrapper mounted with a Gradio frontend, single-process deploy on Hugging Face Spaces free CPU tier. Portfolio-visible endpoint with the full 6-stage pipeline live, plus a `/api/analyze` endpoint for programmatic access.
 - **Image quality gate (Stage 0 successor).** Small MobileNet that rejects garbage inputs (blur, non-car, extreme angle) before any of the six stages run. Cheap compute-save and reduces false fraud flags on unreadable images.
