@@ -36,6 +36,9 @@ WEIGHTS = {
 }
 FLAG_THRESHOLD = 0.5
 
+AI_FOOTPRINT_BUMP = 0.10
+AI_FOOTPRINT_RULE = "NO_EXIF + pHash=0 + (ELA=0 OR PNG) → +0.10"
+
 
 def check_all(image_path: Path, reference_hashes_path: Path = DEFAULT_REFERENCE,
               skip_ela: bool = False, save_ela_heatmap: Path = None) -> dict:
@@ -57,12 +60,33 @@ def check_all(image_path: Path, reference_hashes_path: Path = DEFAULT_REFERENCE,
         except Exception as e:
             signals["ela"] = {"score": 0.0, "error": str(e)}
 
-    fraud_score = round(
+    weighted_score = (
         WEIGHTS["exif"] * signals["exif"]["score"]
         + WEIGHTS["phash"] * signals["phash"]["score"]
-        + WEIGHTS["ela"] * signals["ela"]["score"],
-        4,
+        + WEIGHTS["ela"] * signals["ela"]["score"]
     )
+
+    no_exif = "NO_EXIF" in signals["exif"].get("flags", [])
+    phash_zero = signals["phash"]["score"] == 0.0
+    file_ext = image_path.suffix.lower()
+    ela_zero_or_png = signals["ela"]["score"] == 0.0 or file_ext == ".png"
+
+    ai_footprint_triggered = no_exif and phash_zero and ela_zero_or_png
+    bump = AI_FOOTPRINT_BUMP if ai_footprint_triggered else 0.0
+
+    fraud_score = round(min(weighted_score + bump, 1.0), 4)
+
+    ai_footprint = {
+        "triggered": ai_footprint_triggered,
+        "bump": bump,
+        "conditions_met": {
+            "no_exif": no_exif,
+            "phash_zero": phash_zero,
+            "ela_zero_or_png": ela_zero_or_png,
+        },
+        "file_extension": file_ext,
+        "rule": AI_FOOTPRINT_RULE,
+    }
 
     return {
         "fraud_score": fraud_score,
@@ -70,6 +94,7 @@ def check_all(image_path: Path, reference_hashes_path: Path = DEFAULT_REFERENCE,
         "flag_threshold": FLAG_THRESHOLD,
         "weights": WEIGHTS,
         "signals": signals,
+        "ai_footprint": ai_footprint,
     }
 
 

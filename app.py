@@ -164,7 +164,12 @@ def _format_summary(result: dict) -> str:
             overview.append(f"| Estimated cost | \\${result['total_estimated_cost_usd']:,.2f} |")
     if "fraud" in result:
         f = result["fraud"]
-        verdict = "FLAGGED for review" if f.get("flagged") else "clean"
+        if f.get("hard_gate") == "vehicle_consistency":
+            verdict = "**REJECTED — different vehicles detected**"
+        elif f.get("flagged"):
+            verdict = "FLAGGED for review"
+        else:
+            verdict = "clean"
         worst = f" (worst photo: {f['worst_image']})" if f.get("worst_image") else ""
         overview.append(f"| Fraud verdict | {verdict} (score {f['fraud_score']:.3f}, threshold {f['flag_threshold']}){worst} |")
     parts.append("\n".join(overview))
@@ -185,7 +190,9 @@ def _format_summary(result: dict) -> str:
             yolo_conf = inst.get("yolo_conf", 0)
             s1_class = inst.get("stage1_class", "?")
             s1_prob = inst.get("stage1_prob", 0)
-            sev = inst.get("severity", "?")
+            sev_current = inst.get("severity", "?")
+            sev_original = inst.get("severity_original")
+            sev = f"{sev_original} → {sev_current}" if sev_original is not None else sev_current
             cost = inst.get("estimated_cost_usd")
             panel = inst.get("panel_group_id", "?")
             counted = inst.get("counted_in_total", True)
@@ -224,6 +231,51 @@ def _format_summary(result: dict) -> str:
                     f"| {d.get('kept_index')} | {d.get('reason', '?')} |"
                 )
             parts.append("\n".join(dedup_rows))
+
+    # --- Aggregate-severity override explanation -----------------------------
+    override = result.get("aggregate_severity_override", {})
+    if override.get("applied"):
+        parts.append("### Why severity was overridden")
+        override_intro = (
+            "Class-normalized per-instance severities can miss catastrophic damage "
+            "that's spread across many medium regions — no single detection crosses "
+            "the p95 threshold for its class, but the car as a whole is severely "
+            "damaged. The aggregate override fires only when all three gates pass, "
+            "so close-ups and noisy single-panel cases don't trigger it."
+        )
+        parts.append(override_intro)
+
+        gates = override.get("gates_passed", {})
+        gate_mark = lambda passed: "✓" if passed else "✗"
+        gates_rows = [
+            "| Gate | Value | Threshold | Passed |",
+            "| --- | --- | --- | --- |",
+            f"| Aggregate damaged car fraction | {override.get('aggregate_frac', 0):.3f} "
+            f"| > {override.get('area_threshold', 0.15)} | {gate_mark(gates.get('area'))} |",
+            f"| Unique panel groups | {override.get('unique_panels', 0)} "
+            f"| ≥ {override.get('panel_threshold', 5)} | {gate_mark(gates.get('panels'))} |",
+            f"| Mean Stage 1 confidence | {override.get('avg_stage1_conf', 0):.3f} "
+            f"| ≥ {override.get('confidence_threshold', 0.6)} | {gate_mark(gates.get('confidence'))} |",
+        ]
+        parts.append("\n".join(gates_rows))
+
+        promoted = override.get("promoted_indices", [])
+        if promoted:
+            promoted_lines = ["**Promoted to severity 4:**"]
+            for idx in promoted:
+                if 0 <= idx < len(instances):
+                    inst = instances[idx]
+                    sev_orig = inst.get("severity_original", "?")
+                    photo_tag = f" in `{inst.get('source_image', '?')}`" if is_combined else ""
+                    promoted_lines.append(
+                        f"- Detection **#{idx}**{photo_tag}: {inst.get('yolo_class', '?')} "
+                        f"on panel {inst.get('panel_group_id', '?')} — severity **{sev_orig} → 4**"
+                    )
+            promoted_lines.append("")
+            promoted_lines.append(
+                f"_Rule: {override.get('rule', 'top detection per panel_group promoted to sev 4, capped at 2 per claim')}_"
+            )
+            parts.append("\n".join(promoted_lines))
 
     # --- Cost breakdown explanation ------------------------------------------
     if result.get("total_estimated_cost_usd") is not None:
@@ -308,6 +360,63 @@ def _format_summary(result: dict) -> str:
             )
         parts.append("\n".join(merge_lines))
 
+    # --- Vehicle consistency (multi-photo hard gate) -------------------------
+    vc = result.get("vehicle_consistency")
+    if vc and vc.get("image_count", 0) >= 2:
+        parts.append("### Vehicle consistency check")
+        if vc.get("error"):
+            parts.append(f"_Check skipped — error: {vc['error']}_")
+        else:
+            names = vc.get("image_names", [])
+            matrix = vc.get("pairwise_similarity", [])
+            triggered = vc.get("triggered", False)
+            threshold = vc.get("threshold", 0.55)
+            min_sim = vc.get("min_similarity", 1.0)
+
+            intro_parts = [
+                "Pairwise cosine similarity between whole-car crops from each photo, "
+                f"embedded with the VeRi-776 pretrained ReID model. Threshold: **{threshold}**. "
+                f"Minimum pairwise similarity in this claim: **{min_sim:.3f}**."
+            ]
+            if triggered:
+                op = vc.get("offending_pair", {})
+                intro_parts.append(
+                    f"**Verdict: {vc.get('verdict', 'different vehicles detected')}** "
+                    f"(offending pair: `{op.get('image_a_name', '?')}` vs `{op.get('image_b_name', '?')}` "
+                    f"at cosine {op.get('cosine_similarity', '?')}). Fraud score forced to 1.0 — claim rejected."
+                )
+            else:
+                intro_parts.append(f"_{vc.get('verdict', 'all photos consistent')}._")
+            parts.append(" ".join(intro_parts))
+
+            if matrix and names:
+                header = "| | " + " | ".join(f"`{n}`" for n in names) + " |"
+                sep = "| --- |" + " --- |" * len(names)
+                rows = [header, sep]
+                for i, name in enumerate(names):
+                    cells = []
+                    for j in range(len(names)):
+                        val = matrix[i][j] if i < len(matrix) and j < len(matrix[i]) else None
+                        if val is None:
+                            cells.append("—")
+                        elif i == j:
+                            cells.append("—")
+                        elif val < threshold:
+                            cells.append(f"**{val:.3f}** ✗")
+                        else:
+                            cells.append(f"{val:.3f}")
+                    rows.append(f"| `{name}` | " + " | ".join(cells) + " |")
+                parts.append("\n".join(rows))
+
+            car_flags = vc.get("car_detected", [])
+            missing = [names[i] for i, ok in enumerate(car_flags) if not ok and i < len(names)]
+            if missing:
+                parts.append(
+                    "_Note: no COCO car/truck detected in "
+                    + ", ".join(f"`{n}`" for n in missing)
+                    + " — embedded whole-image as fallback, similarity may be less reliable._"
+                )
+
     # --- Fraud analysis ------------------------------------------------------
     if "fraud" in result:
         f = result["fraud"]
@@ -349,6 +458,41 @@ def _format_summary(result: dict) -> str:
             f"| ELA compression forensics | {weights['ela']} | {ela_score} | {weights['ela'] * ela_score:.3f} | {ela_evidence} |"
         )
         parts.append("\n".join(fraud_rows))
+
+        ai_fp = f.get("ai_footprint", {})
+        if ai_fp.get("triggered") and not f.get("hard_gate"):
+            parts.append("### AI-footprint rule fired")
+            weighted_sum = (
+                weights["exif"] * exif_score
+                + weights["phash"] * phash_score
+                + weights["ela"] * ela_score
+            )
+            bump = ai_fp.get("bump", 0.0)
+            final = f.get("fraud_score", weighted_sum + bump)
+            parts.append(
+                "Post-sum bump for the AI-generation fingerprint pattern — images with "
+                "no camera metadata, no reference-DB match, and no usable ELA signal "
+                "(either clean or PNG). Individually each signal stays below the flag "
+                "threshold; together they're a strong tell for generated imagery."
+            )
+            conds = ai_fp.get("conditions_met", {})
+            cond_rows = [
+                "| Condition | Met |",
+                "| --- | --- |",
+                f"| NO_EXIF flag present | {'✓' if conds.get('no_exif') else '✗'} |",
+                f"| pHash score = 0 | {'✓' if conds.get('phash_zero') else '✗'} |",
+                f"| ELA = 0 OR file is PNG (`{ai_fp.get('file_extension', '?')}`) | {'✓' if conds.get('ela_zero_or_png') else '✗'} |",
+            ]
+            parts.append("\n".join(cond_rows))
+            math_rows = [
+                "| | Value |",
+                "| --- | --- |",
+                f"| Weighted sum (EXIF + pHash + ELA) | {weighted_sum:.3f} |",
+                f"| AI-footprint bump | +{bump:.3f} |",
+                f"| **Final fraud score** | **{final:.3f}** |",
+            ]
+            parts.append("\n".join(math_rows))
+            parts.append(f"_Rule: {ai_fp.get('rule', '?')}_")
 
     return "\n\n".join(parts)
 

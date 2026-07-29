@@ -17,6 +17,11 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from src.data.cardd_dataset import CLASSES, IMAGENET_MEAN, IMAGENET_STD, letterbox
 from src.fraud.aggregate import check_all as check_fraud
+from src.fraud.vehicle_consistency import (
+    check_vehicle_consistency,
+    load_veri_model,
+    DEFAULT_THRESHOLD as VEHICLE_CHECK_DEFAULT_THRESHOLD,
+)
 from src.models.damage_classifier import DamageClassifier
 
 STAGE4_IMAGENET_MEAN = [0.485, 0.456, 0.406]
@@ -52,6 +57,13 @@ def parse_args():
                    help="force device (default: auto = cuda if available)")
     p.add_argument("--skip-fraud", action="store_true",
                    help="disable stage 6 fraud checks")
+    p.add_argument("--skip-vehicle-check", action="store_true",
+                   help="disable multi-photo vehicle-consistency hard gate")
+    p.add_argument("--vehicle-check-threshold", type=float,
+                   default=VEHICLE_CHECK_DEFAULT_THRESHOLD,
+                   help="min pairwise cosine sim between photos of the same claim")
+    p.add_argument("--coco-yolo", default="yolov8s-seg.pt",
+                   help="COCO YOLO used for whole-car detection in vehicle check")
     p.add_argument("--out-dir", default="outputs/pipeline_demo")
     p.add_argument("--yolo-conf", type=float, default=0.25,
                    help="YOLO min confidence to keep an instance")
@@ -342,6 +354,28 @@ def main():
                 "per_image": per_image_fraud,
             }
 
+        # Vehicle-consistency HARD GATE — if any pair of photos in this claim
+        # look like different vehicles, force fraud_score to 1.0 regardless of
+        # the weighted-signal score. This is a definitive claim-breaker.
+        vehicle_check = None
+        if not args.skip_vehicle_check and len(image_paths) >= 2:
+            try:
+                coco_yolo = YOLO(args.coco_yolo)
+                veri_model = load_veri_model(device=device)
+                vehicle_check = check_vehicle_consistency(
+                    image_paths, coco_yolo, veri_model,
+                    device=device, threshold=args.vehicle_check_threshold,
+                )
+                if vehicle_check["triggered"]:
+                    if combined_fraud is None:
+                        combined_fraud = {"per_image": [], "weights": {}}
+                    combined_fraud["fraud_score"] = 1.0
+                    combined_fraud["flagged"] = True
+                    combined_fraud["flag_threshold"] = 0.5
+                    combined_fraud["hard_gate"] = "vehicle_consistency"
+            except Exception as e:
+                vehicle_check = {"triggered": False, "error": str(e)}
+
         # Strip runtime-only fields before dumping
         json_instances = [
             {k: v for k, v in inst.items() if k not in ("_mask", "_embedding")}
@@ -362,6 +396,8 @@ def main():
         }
         if combined_fraud is not None:
             combined["fraud"] = combined_fraud
+        if vehicle_check is not None:
+            combined["vehicle_consistency"] = vehicle_check
 
         combined_path = Path(args.combined_output)
         combined_path.parent.mkdir(parents=True, exist_ok=True)
