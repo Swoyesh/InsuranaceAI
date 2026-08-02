@@ -66,6 +66,14 @@ logs/
 *~
 .DS_Store
 
+# --- Claude Code personal tooling (skills are per-user, not project artifacts) ---
+.claude/skills/
+
+# --- React frontend build + node modules ---
+web/node_modules/
+web/dist/
+web/.vite/
+
 # --- OS ---
 Thumbs.db
 desktop.ini

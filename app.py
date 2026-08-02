@@ -28,11 +28,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
 import gradio as gr
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
 
@@ -40,6 +42,10 @@ REPO_ROOT = Path(__file__).resolve().parent
 PIPELINE_SCRIPT = REPO_ROOT / "scripts" / "pipeline_end_to_end.py"
 SEVERITY_SCRIPT = REPO_ROOT / "scripts" / "severity_v1.py"
 COST_SCRIPT = REPO_ROOT / "scripts" / "cost_v1.py"
+
+WEB_DIST = REPO_ROOT / "web" / "dist"
+OVERLAY_ROOT = REPO_ROOT / "outputs" / "api_runs"
+OVERLAY_ROOT.mkdir(parents=True, exist_ok=True)
 
 PYTHON = sys.executable
 
@@ -56,17 +62,29 @@ def _run(cmd: list[str], step_name: str) -> None:
         )
 
 
-def run_full_pipeline(image_paths: list[Path]) -> dict[str, Any]:
+def run_full_pipeline(image_paths: list[Path], overlay_dir: Path | None = None) -> dict[str, Any]:
     """Run all 6 stages on one OR multiple images.
 
     Multi-photo mode: Stage 4 clusters detections ACROSS images, so the same
     physical damage photographed from multiple angles collapses to one panel
     and is only priced once by the (panel_group_id, yolo_class) dedup.
 
+    overlay_dir: where per-image overlays are copied for the caller to serve.
+    If None, defaults to outputs/gradio_last_run/ (single-slot, cleared each run).
+
     Returns: {"data": <combined JSON>, "overlay_paths": [<jpg paths>]}.
     """
     if not image_paths:
         raise ValueError("no images provided")
+
+    if overlay_dir is None:
+        overlay_dir = REPO_ROOT / "outputs" / "gradio_last_run"
+        overlay_dir.mkdir(parents=True, exist_ok=True)
+        # Single-slot: clear previous run so stale files don't linger.
+        for f in overlay_dir.glob("*_overlay.jpg"):
+            f.unlink(missing_ok=True)
+    else:
+        overlay_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="damage_ai_") as workdir:
         workdir = Path(workdir)
@@ -78,7 +96,6 @@ def run_full_pipeline(image_paths: list[Path]) -> dict[str, Any]:
 
         combined_json_path = workdir / "combined_instances.json"
 
-        # Stages 1, 2, 4, 6 in combined mode (per-image overlays + one combined JSON)
         _run(
             [PYTHON, str(PIPELINE_SCRIPT),
              "--image", str(inputs_dir),
@@ -88,7 +105,6 @@ def run_full_pipeline(image_paths: list[Path]) -> dict[str, Any]:
             "pipeline_end_to_end (combined stages 1/2/4/6)",
         )
 
-        # Stage 3 severity — combined mode caches car area per source image
         _run(
             [PYTHON, str(SEVERITY_SCRIPT),
              "--combined-json", str(combined_json_path),
@@ -96,7 +112,6 @@ def run_full_pipeline(image_paths: list[Path]) -> dict[str, Any]:
             "severity_v1 (stage 3, combined)",
         )
 
-        # Stage 5 cost — dedup by (panel, class) now spans images
         _run(
             [PYTHON, str(COST_SCRIPT),
              "--combined-json", str(combined_json_path)],
@@ -109,17 +124,11 @@ def run_full_pipeline(image_paths: list[Path]) -> dict[str, Any]:
         with open(combined_json_path) as f:
             result = json.load(f)
 
-        # Copy per-image overlays out of the tempdir so Gradio can display them
         persistent_overlays = []
-        overlay_root = REPO_ROOT / "outputs" / "gradio_last_run"
-        overlay_root.mkdir(parents=True, exist_ok=True)
-        # Clear previous run so stale files don't linger
-        for f in overlay_root.glob("*_overlay.jpg"):
-            f.unlink(missing_ok=True)
         for src in image_paths:
             src_overlay = workdir / f"{src.stem}_overlay.jpg"
             if src_overlay.exists():
-                dst = overlay_root / f"{src.stem}_overlay.jpg"
+                dst = overlay_dir / f"{src.stem}_overlay.jpg"
                 shutil.copy(src_overlay, dst)
                 persistent_overlays.append(str(dst))
 
@@ -539,164 +548,448 @@ def analyze_for_gradio(files):
 
 
 CUSTOM_CSS = """
-.gradio-container {
-    max-width: 1200px !important;
-    margin: 0 auto !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+:root {
+    --chassis: #F4F6F9;
+    --panel: #FFFFFF;
+    --panel-2: #F5F7FA;
+    --edge: #DDE2EA;
+    --edge-2: #B9C2CC;
+    --ink-100: #0F1520;
+    --ink-300: #3A4553;
+    --ink-500: #5F6B78;
+    --ink-700: #8A97A5;
+    --sig-cyan: #0891B2;
+    --sig-red: #DC2626;
+    --sig-amber: #D97706;
+    --sig-green: #059669;
 }
+
+html, body, gradio-app, .gradio-container, .app, main {
+    background: var(--chassis) !important;
+    font-family: 'Inter', -apple-system, sans-serif !important;
+    color: var(--ink-100) !important;
+}
+
+.gradio-container, gradio-app > div, gradio-app main {
+    max-width: 1240px !important;
+    margin: 0 auto !important;
+    padding: 0 24px !important;
+}
+
+/* Nuke Gradio's default block frame everywhere except where we want it */
+.gradio-container .block, .gradio-container .form,
+.gradio-container [class*="block-"], .gradio-container [class*="form-"] {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+/* Header */
 #header-block {
     text-align: center;
-    padding: 32px 24px 16px 24px;
-    background: linear-gradient(135deg, #1e3a5f 0%, #2c5282 100%);
-    color: white;
-    border-radius: 16px 16px 0 0;
-    margin-bottom: 0 !important;
+    padding: 72px 24px 40px 24px;
+    background: transparent;
+}
+#header-block .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--edge);
+    background: var(--panel);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    color: var(--ink-300);
+    margin-bottom: 28px;
+}
+#header-block .led {
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 999px;
+    background: var(--sig-cyan);
+    box-shadow: 0 0 8px rgba(8,145,178,0.55);
+    animation: pulse 1.1s ease-in-out infinite;
+}
+@keyframes pulse {
+    0%,100% { transform: scale(1); opacity: 1; }
+    50%     { transform: scale(1.25); opacity: 0.75; }
 }
 #header-block h1 {
-    color: white !important;
-    font-size: 2.3em !important;
-    font-weight: 700 !important;
-    margin: 0 0 8px 0 !important;
-    letter-spacing: -0.02em !important;
+    font-family: 'Space Grotesk', sans-serif !important;
+    font-size: clamp(48px, 7vw, 88px) !important;
+    font-weight: 300 !important;
+    line-height: 1 !important;
+    letter-spacing: -0.025em !important;
+    color: var(--ink-100) !important;
+    margin: 0 !important;
+}
+#header-block h1 .accent {
+    color: var(--sig-cyan);
+    display: block;
 }
 #header-block p {
-    color: rgba(255,255,255,0.85) !important;
-    font-size: 1.05em !important;
-    margin: 0 !important;
-    max-width: 750px;
-    margin: 0 auto !important;
-    line-height: 1.5;
+    max-width: 560px;
+    margin: 28px auto 0 auto !important;
+    font-size: 15.5px !important;
+    line-height: 1.7 !important;
+    color: var(--ink-300) !important;
 }
-#stages-badge {
-    display: inline-flex;
-    gap: 8px;
-    margin-top: 16px;
+#stages-ribbon {
+    margin-top: 56px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
     flex-wrap: wrap;
+}
+#stages-ribbon .sr-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: var(--ink-500);
+    margin-bottom: 12px;
+    width: 100%;
     justify-content: center;
 }
-#stages-badge span {
-    background: rgba(255,255,255,0.15);
-    padding: 4px 12px;
-    border-radius: 20px;
-    font-size: 0.85em;
-    color: white;
-    border: 1px solid rgba(255,255,255,0.2);
+#stages-ribbon .sr-label::before,
+#stages-ribbon .sr-label::after {
+    content: "";
+    display: inline-block;
+    width: 32px;
+    height: 1px;
+    background: var(--edge);
 }
+#stages-ribbon .stage {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: var(--ink-300);
+}
+#stages-ribbon .stage .id {
+    color: var(--sig-cyan);
+    font-variant-numeric: tabular-nums;
+}
+#stages-ribbon .dot {
+    color: var(--ink-700);
+    margin: 0 4px;
+}
+
+/* Rule under header */
+#rule {
+    position: relative;
+    height: 1px;
+    background: var(--edge);
+    margin: 40px 0 32px 0;
+}
+#rule::before, #rule::after {
+    content: "";
+    position: absolute;
+    top: -3px;
+    width: 1px;
+    height: 7px;
+    background: var(--edge-2);
+}
+#rule::before { left: 0; }
+#rule::after  { right: 0; }
+
+/* Main panel wrap */
 #main-panel {
-    background: white;
-    border-radius: 0 0 16px 16px;
-    padding: 24px;
-    box-shadow: 0 2px 20px rgba(0,0,0,0.05);
+    background: transparent;
+    padding: 0;
 }
+
+/* Section labels — quiet eyebrow */
 .section-label {
-    font-size: 0.75em !important;
-    font-weight: 600 !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 10px !important;
+    font-weight: 500 !important;
     text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: #64748b !important;
-    margin-bottom: 8px !important;
+    letter-spacing: 0.24em !important;
+    color: var(--ink-500) !important;
+    margin-bottom: 10px !important;
 }
-#analyse-btn {
-    background: linear-gradient(135deg, #2c5282 0%, #1e3a5f 100%) !important;
-    color: white !important;
-    font-weight: 600 !important;
-    padding: 14px 32px !important;
-    font-size: 1.05em !important;
-    border-radius: 10px !important;
+
+/* File upload — panel style */
+.gradio-container .file-preview,
+.gradio-container [data-testid="file"] {
+    background: var(--panel) !important;
+    border: 1px solid var(--edge) !important;
+    border-radius: 4px !important;
+    box-shadow: 0 1px 2px rgba(15,21,32,0.04);
+}
+
+/* Buttons — dark ink pill with cyan hover */
+#analyse-btn, #analyse-btn button {
+    background: var(--ink-100) !important;
+    color: var(--panel) !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-weight: 500 !important;
+    font-size: 11px !important;
+    letter-spacing: 0.28em !important;
+    text-transform: uppercase;
+    padding: 14px 24px !important;
+    border-radius: 4px !important;
     border: none !important;
-    box-shadow: 0 4px 12px rgba(44,82,130,0.25) !important;
-    transition: all 0.2s !important;
+    box-shadow: none !important;
+    transition: background 0.2s !important;
+    width: 100%;
 }
-#analyse-btn:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 6px 16px rgba(44,82,130,0.35) !important;
+#analyse-btn:hover, #analyse-btn button:hover {
+    background: var(--sig-cyan) !important;
+    transform: none;
 }
+
+/* Gallery — panel look */
+.gradio-container .gallery,
+.gradio-container [data-testid="gallery"] {
+    background: var(--panel) !important;
+    border: 1px solid var(--edge) !important;
+    border-radius: 4px !important;
+}
+
+/* Summary panel — the analysis-results Markdown, styled to look like React sections */
 #summary-panel {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 12px;
-    padding: 20px;
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
     min-height: 200px;
+    box-shadow: none !important;
+}
+#summary-panel > .prose,
+#summary-panel > * {
+    background: transparent !important;
+    padding: 0 !important;
+}
+
+/* Turn every H3 into a React-style section marker + card top */
+#summary-panel h3 {
+    display: block !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 10.5px !important;
+    font-weight: 500 !important;
+    letter-spacing: 0.24em !important;
+    text-transform: uppercase !important;
+    color: var(--ink-500) !important;
+    margin: 40px 0 12px 0 !important;
+    padding-top: 24px !important;
+    border-top: 1px solid var(--edge) !important;
+    position: relative;
+}
+#summary-panel h3::before {
+    content: "§";
+    color: var(--sig-cyan);
+    margin-right: 8px;
+    font-weight: 600;
+}
+#summary-panel h3:first-child { border-top: none !important; padding-top: 0 !important; margin-top: 0 !important; }
+#summary-panel h4 {
+    font-family: 'Space Grotesk', sans-serif !important;
+    font-size: 16px !important;
+    font-weight: 500 !important;
+    color: var(--ink-100) !important;
+    margin: 20px 0 8px 0 !important;
 }
 #summary-panel p, #summary-panel li {
+    font-family: 'Inter', sans-serif !important;
+    font-size: 14px !important;
     line-height: 1.7 !important;
-    color: #1e293b !important;
+    color: var(--ink-300) !important;
 }
 #summary-panel strong {
-    color: #0f172a !important;
+    color: var(--ink-100) !important;
     font-weight: 600 !important;
 }
+#summary-panel code {
+    background: var(--panel-2) !important;
+    border: 1px solid var(--edge);
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 12px !important;
+    color: var(--sig-cyan) !important;
+}
+#summary-panel table {
+    border-collapse: collapse;
+    margin: 12px 0 20px 0;
+    width: 100%;
+    font-size: 13px;
+    background: var(--panel) !important;
+    border: 1px solid var(--edge);
+    border-radius: 4px;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(15,21,32,0.04);
+}
+#summary-panel table th {
+    background: var(--panel-2) !important;
+    color: var(--ink-500) !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 10px !important;
+    font-weight: 500 !important;
+    text-transform: uppercase;
+    letter-spacing: 0.18em;
+    padding: 10px 14px !important;
+    text-align: left;
+    border-bottom: 1px solid var(--edge) !important;
+}
+#summary-panel table td {
+    padding: 10px 14px !important;
+    border-bottom: 1px solid var(--edge) !important;
+    color: var(--ink-100) !important;
+    background: var(--panel) !important;
+    font-variant-numeric: tabular-nums;
+}
+#summary-panel table tr:last-child td { border-bottom: none !important; }
+
+/* Accordion (JSON drawer) */
+.gradio-container .accordion, .gradio-container [class*="accordion"] {
+    background: var(--panel) !important;
+    border: 1px solid var(--edge) !important;
+    border-radius: 4px !important;
+}
+
+/* Code block */
+.gradio-container [class*="code"] pre {
+    background: var(--panel-2) !important;
+    border: 1px solid var(--edge) !important;
+    border-radius: 4px !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 11.5px !important;
+    color: var(--ink-100) !important;
+}
+
+/* Footer */
 .footer-note {
     text-align: center;
-    color: #64748b;
-    font-size: 0.85em;
-    padding-top: 24px;
-    border-top: 1px solid #e2e8f0;
-    margin-top: 24px;
+    color: var(--ink-500);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    padding-top: 32px;
+    border-top: 1px solid var(--edge);
+    margin-top: 48px;
+    padding-bottom: 32px;
+}
+
+/* Hide default Gradio labels that clutter the look */
+.gradio-container label > span:first-child {
+    color: var(--ink-500) !important;
+    font-family: 'JetBrains Mono', monospace !important;
+    font-size: 10px !important;
+    letter-spacing: 0.16em !important;
+    text-transform: uppercase;
+    font-weight: 500 !important;
 }
 """
 
 
 HEADER_HTML = """
 <div id="header-block">
-    <h1>Insurance Damage AI</h1>
-    <p>Upload one or more photos of a damaged car (multiple angles of the same claim are welcome). A 6-stage CV pipeline segments the damage, cross-validates the damage type, buckets severity, estimates repair cost with an uncertainty band, collapses duplicate detections across photos, and checks the images for fraud signals.</p>
-    <div id="stages-badge">
-        <span>Damage classifier</span>
-        <span>Instance segmentation</span>
-        <span>Severity bucketing</span>
-        <span>Panel embedding (cross-photo)</span>
-        <span>Cost estimator</span>
-        <span>Fraud head</span>
+    <div class="chip"><span class="led"></span> Diagnostic instrument</div>
+    <h1>See the damage.<span class="accent">Cost the claim.</span></h1>
+    <p>Upload a photo of a damaged car and get a full claim in under a minute — segmentation, damage type, severity, deduplicated panels, repair cost with an uncertainty band, and a fraud audit. Every number is traceable back to the pixels.</p>
+    <div id="stages-ribbon">
+        <div class="sr-label">Pipeline · six stages</div>
+        <span class="stage"><span class="id">S1</span>Classify</span><span class="dot">·</span>
+        <span class="stage"><span class="id">S2</span>Segment</span><span class="dot">·</span>
+        <span class="stage"><span class="id">S3</span>Severity</span><span class="dot">·</span>
+        <span class="stage"><span class="id">S4</span>Merge</span><span class="dot">·</span>
+        <span class="stage"><span class="id">S5</span>Cost</span><span class="dot">·</span>
+        <span class="stage"><span class="id">S6</span>Fraud</span>
     </div>
 </div>
+<div id="rule"></div>
 """
 
 
-with gr.Blocks(title="Insurance Damage AI") as demo:
-    # Inject CSS as an HTML <style> block — works regardless of Gradio version
-    # or whether we call launch() vs mount into FastAPI.
-    gr.HTML(f"<style>{CUSTOM_CSS}</style>")
+_theme = gr.themes.Base(
+    primary_hue=gr.themes.colors.cyan,
+    neutral_hue=gr.themes.colors.slate,
+    font=[gr.themes.GoogleFont("Inter"), "sans-serif"],
+    font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "monospace"],
+).set(
+    body_background_fill="#F4F6F9",
+    body_text_color="#0F1520",
+    background_fill_primary="#FFFFFF",
+    background_fill_secondary="#F5F7FA",
+    border_color_primary="#DDE2EA",
+    block_background_fill="#FFFFFF",
+    block_border_width="1px",
+    block_border_color="#DDE2EA",
+    block_radius="4px",
+    block_shadow="0 1px 2px rgba(15,21,32,0.04)",
+    block_label_background_fill="transparent",
+    block_label_text_color="#5F6B78",
+    block_label_text_size="10px",
+    block_label_text_weight="500",
+    button_primary_background_fill="#0F1520",
+    button_primary_background_fill_hover="#0891B2",
+    button_primary_text_color="#FFFFFF",
+    button_primary_border_color="#0F1520",
+    button_large_radius="4px",
+    button_large_padding="14px 24px",
+    input_background_fill="#FFFFFF",
+    input_border_color="#DDE2EA",
+)
+
+_FONT_LINKS = """
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+"""
+
+with gr.Blocks(title="Insurance Damage AI", theme=_theme, css=CUSTOM_CSS) as demo:
+    gr.HTML(_FONT_LINKS)
     gr.HTML(HEADER_HTML)
 
     with gr.Column(elem_id="main-panel"):
         with gr.Row(equal_height=False):
             with gr.Column(scale=1):
-                gr.Markdown("**Input**", elem_classes=["section-label"])
+                gr.Markdown("§ 00 · Intake", elem_classes=["section-label"])
                 input_files = gr.File(
-                    label="Upload one or more photos (multi-angle of the same claim)",
+                    label="Upload one or more photos of the same car",
                     file_count="multiple",
                     file_types=["image"],
                     height=200,
                 )
                 run_btn = gr.Button(
-                    "Run full pipeline →",
+                    "Run diagnostic →",
                     variant="primary",
                     elem_id="analyse-btn",
                 )
 
             with gr.Column(scale=1):
-                gr.Markdown("**Damage overlays (per photo)**", elem_classes=["section-label"])
+                gr.Markdown("§ 01 · Evidence overlays", elem_classes=["section-label"])
                 output_overlay = gr.Gallery(
-                    label="Stages 1 + 2 + 4 output",
+                    label="Segmentation + panel merges rendered on each photo",
                     columns=2,
                     height=380,
                     object_fit="contain",
                     preview=True,
                 )
 
-        gr.Markdown("**Analysis results**", elem_classes=["section-label"])
+        gr.Markdown("§ 02 · Findings", elem_classes=["section-label"])
         output_summary = gr.Markdown(
-            value="Upload an image and click **Run full pipeline** to see results here.",
+            value="Upload a car photo and click **Run diagnostic** to see the analysis here.",
             elem_id="summary-panel",
         )
 
-        with gr.Accordion("View full pipeline JSON", open=False):
+        with gr.Accordion("§ 03 · Raw transcript — pipeline JSON", open=False):
             output_json = gr.Code(language="json", label="", lines=20)
 
         gr.HTML(
             '<div class="footer-note">'
-            '6-stage pipeline · CarDD-trained models · Fraud detection via EXIF + perceptual hashing + ELA'
+            'Six-stage pipeline · CarDD-trained · Fraud head EXIF + pHash + ELA'
             '</div>'
         )
 
@@ -719,8 +1012,12 @@ app = FastAPI(
 
 @app.post("/api/analyze")
 async def api_analyze(images: list[UploadFile] = File(...)):
-    """Programmatic endpoint. POST one or more image files (form field name 'images'),
-    get the combined multi-photo pipeline JSON back."""
+    """Programmatic endpoint. POST image files (form field name 'images'),
+    returns {"data": <pipeline JSON>, "overlays": [<url>...]} with overlays served
+    from /overlays/<request_id>/."""
+    request_id = uuid.uuid4().hex[:12]
+    overlay_dir = OVERLAY_ROOT / request_id
+
     staged = []
     try:
         for i, uf in enumerate(images):
@@ -729,17 +1026,30 @@ async def api_analyze(images: list[UploadFile] = File(...)):
                 tmp_path = Path(tmp.name)
                 tmp_path.write_bytes(await uf.read())
             staged.append(tmp_path)
-        result = run_full_pipeline(staged)
+        result = run_full_pipeline(staged, overlay_dir=overlay_dir)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         for p in staged:
             p.unlink(missing_ok=True)
-    return result["data"]
+
+    overlay_urls = [
+        f"/overlays/{request_id}/{Path(p).name}"
+        for p in result["overlay_paths"]
+    ]
+    return {"data": result["data"], "overlays": overlay_urls}
 
 
-# Mount Gradio at "/" so a single-process deploy serves both the UI and the API.
-app = gr.mount_gradio_app(app, demo, path="/")
+# Static routes — order matters, mount specific paths before catch-all "/".
+app.mount("/overlays", StaticFiles(directory=OVERLAY_ROOT), name="overlays")
+
+# React frontend at "/" when built; Gradio moves to "/gradio". If dist not built
+# yet, Gradio stays at "/" so the fallback keeps working during development.
+if WEB_DIST.exists():
+    app = gr.mount_gradio_app(app, demo, path="/gradio")
+    app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
+else:
+    app = gr.mount_gradio_app(app, demo, path="/")
 
 
 if __name__ == "__main__":
