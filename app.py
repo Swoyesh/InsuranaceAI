@@ -34,6 +34,7 @@ from typing import Any
 
 import gradio as gr
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
@@ -1007,6 +1008,16 @@ app = FastAPI(
     title="Insurance Damage AI",
     description="6-stage CV pipeline with fraud detection. See / for the Gradio demo.",
     version="1.0",
+)
+
+# CORS so the React frontend (hosted on Vercel) can call this backend.
+# Wildcard is fine here — endpoint is public read/write on a demo.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
