@@ -1,0 +1,203 @@
+{
+  "image": "000090.jpg",
+  "instance_count": 1,
+  "unique_panel_count": 1,
+  "stage1_top1_agreement": "1/1",
+  "panel_merges": [],
+  "instances": [
+    {
+      "yolo_class": "glass shatter",
+      "yolo_conf": 0.9252,
+      "stage1_class": "glass shatter",
+      "stage1_prob": 0.9917,
+      "stage1_positive": [
+        "glass shatter"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.0281,
+        "dent": 0.0206,
+        "crack": 0.0172,
+        "lamp broken": 0.0248,
+        "glass shatter": 0.9917,
+        "tire flat": 0.0235
+      },
+      "mask_area_px": 254663,
+      "bbox": [
+        44.2,
+        205.6,
+        980.9,
+        622.7
+      ],
+      "panel_group_id": 0,
+      "estimated_cost_usd": 822.19,
+      "cost_uncertain": true
+    }
+  ],
+  "fraud": {
+    "fraud_score": 0.525,
+    "flagged": true,
+    "flag_threshold": 0.5,
+    "weights": {
+      "exif": 0.55,
+      "phash": 0.3,
+      "ela": 0.15
+    },
+    "signals": {
+      "exif": {
+        "score": 0.9,
+        "flags": [
+          "NO_EXIF"
+        ],
+        "raw_exif": {}
+      },
+      "phash": {
+        "score": 0.0,
+        "closest_match": "000888.jpg",
+        "hamming_distance": 18,
+        "reference_size": 2816,
+        "query_hash": "bfd0c22d94c632b9"
+      },
+      "ela": {
+        "score": 0.2,
+        "concentration": 3.333,
+        "ela_p95": 5.0,
+        "ela_p50": 1.667,
+        "ela_std": 1.542,
+        "ela_mean": 1.978,
+        "heatmap_path": null
+      }
+    }
+  },
+  "base_estimated_cost_usd": 822.19,
+  "compound_damage": {
+    "multiplier": 1.0,
+    "severe_panel_group_count": 0,
+    "severe_panel_group_ids": [],
+    "rule": "2 severe panel groups -> x1.2, 3+ -> x1.5, else x1.0",
+    "trigger_severity": 4
+  },
+  "total_estimated_cost_usd": 822.19,
+  "cost_uncertain": true,
+  "cost_meta": {
+    "fallback_annual_pct": 3.2,
+    "as_of_date": "2026-01-01",
+    "computed_on": "2026-07-27",
+    "years_elapsed": 0.567,
+    "region": "us_average",
+    "region_factor": 1.0,
+    "class_inflation": {
+      "scratch": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 15
+        }
+      },
+      "dent": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 15
+        }
+      },
+      "crack": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 15
+        }
+      },
+      "lamp broken": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 15
+        }
+      },
+      "glass shatter": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 15
+        }
+      },
+      "tire flat": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0017,
+        "total_factor": 1.0017,
+        "meta": {
+          "series_id": "CUSR0000SETC",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 186.92,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 187.247,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 15
+        }
+      }
+    },
+    "adjusted_base_rates_usd": {
+      "scratch": 256.93,
+      "dent": 513.87,
+      "crack": 154.16,
+      "lamp broken": 411.09,
+      "glass shatter": 822.19,
+      "tire flat": 250.44
+    }
+  },
+  "total_cost_low_usd": 739.29,
+  "total_cost_high_usd": 905.09,
+  "cost_uncertainty": {
+    "k_final": 0.1008,
+    "k_raw": 0.1008,
+    "capped_at": 0.4,
+    "terms": {
+      "baseline": 0.05,
+      "image_area_fraction": 0.0,
+      "avg_stage1_uncertainty": 0.0083,
+      "yolo_stage1_disagreement_rate": 0.0,
+      "non_fred_live_inflation_rate": 1.0
+    }
+  }
+}

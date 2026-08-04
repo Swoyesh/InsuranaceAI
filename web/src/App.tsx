@@ -34,6 +34,26 @@ export default function App() {
     }
   }
 
+  // Simulated ~5 sec pipeline delay so the StageProgress LED bar actually gets to shine.
+  async function runDemo(slug: 'heavy' | 'minor') {
+    setStatus('analyzing')
+    setError(null)
+    try {
+      const [jsonRes] = await Promise.all([
+        fetch(`${import.meta.env.BASE_URL}demo/${slug}.json`).then((r) => r.json()),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
+      ])
+      setResult({
+        data: jsonRes,
+        overlays: [`${import.meta.env.BASE_URL}demo/${slug}_overlay.jpg`],
+      })
+      setStatus('done')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+      setStatus('error')
+    }
+  }
+
   return (
     <div className="relative mx-auto max-w-[1280px] px-6 md:px-10">
       <Hero />
@@ -55,6 +75,30 @@ export default function App() {
               merged into one claim — the same panel photographed twice is counted once.
             </p>
             <UploadZone onSubmit={runAnalysis} disabled={status === 'analyzing'} />
+
+            {/* Demo buttons — for the hosted version where no backend is running */}
+            <div className="mt-5 flex items-center gap-3 border-t border-edge pt-4">
+              <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-500">
+                or try demo
+              </span>
+              <div className="h-px flex-1 bg-edge" />
+              <button
+                type="button"
+                onClick={() => runDemo('heavy')}
+                disabled={status === 'analyzing'}
+                className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Heavy damage
+              </button>
+              <button
+                type="button"
+                onClick={() => runDemo('minor')}
+                disabled={status === 'analyzing'}
+                className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Minor damage
+              </button>
+            </div>
           </div>
 
           {/* Right column: live status */}
