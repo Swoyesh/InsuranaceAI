@@ -1,0 +1,801 @@
+{
+  "combined": true,
+  "images": [
+    "Gemini_Generated_Image_c29d45c29d45c29d.png",
+    "Gemini_Generated_Image_log54zlog54zlog5.png"
+  ],
+  "image_count": 2,
+  "instance_count": 12,
+  "unique_panel_count": 6,
+  "stage1_top1_agreement": "8/12",
+  "panel_merges": [
+    {
+      "kept_index": 0,
+      "merged_index": 2,
+      "cosine_sim": 0.9012,
+      "kept_class": "dent",
+      "merged_class": "dent"
+    },
+    {
+      "kept_index": 0,
+      "merged_index": 9,
+      "cosine_sim": 0.9126,
+      "kept_class": "dent",
+      "merged_class": "crack"
+    },
+    {
+      "kept_index": 0,
+      "merged_index": 10,
+      "cosine_sim": 0.9618,
+      "kept_class": "dent",
+      "merged_class": "dent"
+    },
+    {
+      "kept_index": 1,
+      "merged_index": 11,
+      "cosine_sim": 0.8668,
+      "kept_class": "scratch",
+      "merged_class": "dent"
+    },
+    {
+      "kept_index": 8,
+      "merged_index": 4,
+      "cosine_sim": 0.98,
+      "kept_class": "scratch",
+      "merged_class": "scratch"
+    },
+    {
+      "kept_index": 8,
+      "merged_index": 5,
+      "cosine_sim": 0.9862,
+      "kept_class": "scratch",
+      "merged_class": "scratch"
+    }
+  ],
+  "instances": [
+    {
+      "yolo_class": "dent",
+      "yolo_conf": 0.6084,
+      "stage1_class": "scratch",
+      "stage1_prob": 0.4097,
+      "stage1_positive": [],
+      "stage1_all_probs": {
+        "scratch": 0.4097,
+        "dent": 0.2195,
+        "crack": 0.0926,
+        "lamp broken": 0.1871,
+        "glass shatter": 0.3028,
+        "tire flat": 0.0992
+      },
+      "mask_area_px": 10216,
+      "bbox": [
+        282.0,
+        359.6,
+        401.8,
+        493.6
+      ],
+      "source_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "source_local_index": 0,
+      "panel_group_id": 1,
+      "damage_frac": 0.020906,
+      "severity": 1,
+      "estimated_cost_usd": 256.94,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "scratch",
+      "yolo_conf": 0.5011,
+      "stage1_class": "scratch",
+      "stage1_prob": 0.6219,
+      "stage1_positive": [
+        "scratch"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.6219,
+        "dent": 0.2025,
+        "crack": 0.0813,
+        "lamp broken": 0.1332,
+        "glass shatter": 0.2068,
+        "tire flat": 0.0872
+      },
+      "mask_area_px": 7918,
+      "bbox": [
+        870.9,
+        408.6,
+        1047.5,
+        478.6
+      ],
+      "source_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "source_local_index": 1,
+      "panel_group_id": 2,
+      "damage_frac": 0.016204,
+      "severity": 2,
+      "estimated_cost_usd": 256.93,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "dent",
+      "yolo_conf": 0.4788,
+      "stage1_class": "glass shatter",
+      "stage1_prob": 0.3848,
+      "stage1_positive": [],
+      "stage1_all_probs": {
+        "scratch": 0.3388,
+        "dent": 0.3032,
+        "crack": 0.2078,
+        "lamp broken": 0.2804,
+        "glass shatter": 0.3848,
+        "tire flat": 0.1651
+      },
+      "mask_area_px": 6674,
+      "bbox": [
+        284.9,
+        362.5,
+        383.0,
+        435.9
+      ],
+      "source_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "source_local_index": 2,
+      "panel_group_id": 1,
+      "damage_frac": 0.013658,
+      "severity": 1,
+      "estimated_cost_usd": 256.94,
+      "cost_uncertain": false,
+      "counted_in_total": false
+    },
+    {
+      "yolo_class": "lamp broken",
+      "yolo_conf": 0.425,
+      "stage1_class": "lamp broken",
+      "stage1_prob": 0.596,
+      "stage1_positive": [
+        "lamp broken"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.1145,
+        "dent": 0.2204,
+        "crack": 0.1824,
+        "lamp broken": 0.596,
+        "glass shatter": 0.3847,
+        "tire flat": 0.1255
+      },
+      "mask_area_px": 8739,
+      "bbox": [
+        1078.4,
+        358.1,
+        1234.8,
+        423.9
+      ],
+      "source_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "source_local_index": 3,
+      "panel_group_id": 5,
+      "damage_frac": 0.017884,
+      "severity": 1,
+      "estimated_cost_usd": 205.54,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "scratch",
+      "yolo_conf": 0.3635,
+      "stage1_class": "scratch",
+      "stage1_prob": 0.913,
+      "stage1_positive": [
+        "scratch"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.913,
+        "dent": 0.1233,
+        "crack": 0.1002,
+        "lamp broken": 0.155,
+        "glass shatter": 0.1942,
+        "tire flat": 0.0708
+      },
+      "mask_area_px": 10472,
+      "bbox": [
+        397.2,
+        397.6,
+        574.8,
+        499.1
+      ],
+      "source_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "source_local_index": 4,
+      "panel_group_id": 4,
+      "damage_frac": 0.02143,
+      "severity": 2,
+      "estimated_cost_usd": 256.93,
+      "cost_uncertain": false,
+      "counted_in_total": false
+    },
+    {
+      "yolo_class": "scratch",
+      "yolo_conf": 0.3533,
+      "stage1_class": "scratch",
+      "stage1_prob": 0.8553,
+      "stage1_positive": [
+        "scratch"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.8553,
+        "dent": 0.1309,
+        "crack": 0.1024,
+        "lamp broken": 0.1698,
+        "glass shatter": 0.1975,
+        "tire flat": 0.0948
+      },
+      "mask_area_px": 7814,
+      "bbox": [
+        404.1,
+        435.6,
+        567.2,
+        499.5
+      ],
+      "source_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "source_local_index": 5,
+      "panel_group_id": 4,
+      "damage_frac": 0.015991,
+      "severity": 2,
+      "estimated_cost_usd": 256.93,
+      "cost_uncertain": false,
+      "counted_in_total": false
+    },
+    {
+      "yolo_class": "glass shatter",
+      "yolo_conf": 0.7631,
+      "stage1_class": "glass shatter",
+      "stage1_prob": 0.7055,
+      "stage1_positive": [
+        "glass shatter"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.2715,
+        "dent": 0.198,
+        "crack": 0.1159,
+        "lamp broken": 0.2057,
+        "glass shatter": 0.7055,
+        "tire flat": 0.1068
+      },
+      "mask_area_px": 34021,
+      "bbox": [
+        530.0,
+        181.8,
+        867.7,
+        319.8
+      ],
+      "source_image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+      "source_local_index": 0,
+      "panel_group_id": 0,
+      "damage_frac": 0.072296,
+      "severity": 4,
+      "severity_original": 1,
+      "estimated_cost_usd": 2055.48,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "dent",
+      "yolo_conf": 0.4938,
+      "stage1_class": "dent",
+      "stage1_prob": 0.9768,
+      "stage1_positive": [
+        "dent"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.1144,
+        "dent": 0.9768,
+        "crack": 0.1968,
+        "lamp broken": 0.2672,
+        "glass shatter": 0.3045,
+        "tire flat": 0.0209
+      },
+      "mask_area_px": 38848,
+      "bbox": [
+        289.4,
+        229.5,
+        723.2,
+        393.9
+      ],
+      "source_image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+      "source_local_index": 1,
+      "panel_group_id": 3,
+      "damage_frac": 0.082554,
+      "severity": 4,
+      "severity_original": 3,
+      "estimated_cost_usd": 1284.67,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "scratch",
+      "yolo_conf": 0.4849,
+      "stage1_class": "scratch",
+      "stage1_prob": 0.9425,
+      "stage1_positive": [
+        "scratch"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.9425,
+        "dent": 0.1143,
+        "crack": 0.0989,
+        "lamp broken": 0.1377,
+        "glass shatter": 0.1283,
+        "tire flat": 0.0612
+      },
+      "mask_area_px": 8437,
+      "bbox": [
+        812.0,
+        404.5,
+        974.7,
+        486.5
+      ],
+      "source_image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+      "source_local_index": 2,
+      "panel_group_id": 4,
+      "damage_frac": 0.017929,
+      "severity": 2,
+      "estimated_cost_usd": 256.93,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "crack",
+      "yolo_conf": 0.2812,
+      "stage1_class": "glass shatter",
+      "stage1_prob": 0.4294,
+      "stage1_positive": [],
+      "stage1_all_probs": {
+        "scratch": 0.3001,
+        "dent": 0.2404,
+        "crack": 0.1874,
+        "lamp broken": 0.2816,
+        "glass shatter": 0.4294,
+        "tire flat": 0.2185
+      },
+      "mask_area_px": 615,
+      "bbox": [
+        361.6,
+        490.9,
+        393.7,
+        560.0
+      ],
+      "source_image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+      "source_local_index": 3,
+      "panel_group_id": 1,
+      "damage_frac": 0.001307,
+      "severity": 1,
+      "estimated_cost_usd": 77.08,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    },
+    {
+      "yolo_class": "dent",
+      "yolo_conf": 0.2799,
+      "stage1_class": "scratch",
+      "stage1_prob": 0.4276,
+      "stage1_positive": [],
+      "stage1_all_probs": {
+        "scratch": 0.4276,
+        "dent": 0.2849,
+        "crack": 0.1448,
+        "lamp broken": 0.2466,
+        "glass shatter": 0.2389,
+        "tire flat": 0.1068
+      },
+      "mask_area_px": 7776,
+      "bbox": [
+        679.9,
+        372.4,
+        790.7,
+        472.0
+      ],
+      "source_image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+      "source_local_index": 4,
+      "panel_group_id": 1,
+      "damage_frac": 0.016524,
+      "severity": 1,
+      "estimated_cost_usd": 256.94,
+      "cost_uncertain": false,
+      "counted_in_total": false
+    },
+    {
+      "yolo_class": "dent",
+      "yolo_conf": 0.2591,
+      "stage1_class": "dent",
+      "stage1_prob": 0.9025,
+      "stage1_positive": [
+        "scratch",
+        "dent"
+      ],
+      "stage1_all_probs": {
+        "scratch": 0.6572,
+        "dent": 0.9025,
+        "crack": 0.2068,
+        "lamp broken": 0.1901,
+        "glass shatter": 0.098,
+        "tire flat": 0.0314
+      },
+      "mask_area_px": 29838,
+      "bbox": [
+        290.1,
+        230.7,
+        521.0,
+        377.1
+      ],
+      "source_image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+      "source_local_index": 5,
+      "panel_group_id": 2,
+      "damage_frac": 0.063407,
+      "severity": 3,
+      "estimated_cost_usd": 770.81,
+      "cost_uncertain": false,
+      "counted_in_total": true
+    }
+  ],
+  "fraud": {
+    "fraud_score": 0.625,
+    "flagged": true,
+    "flag_threshold": 0.5,
+    "weights": {
+      "exif": 0.55,
+      "phash": 0.3,
+      "ela": 0.15
+    },
+    "signals": {
+      "exif": {
+        "score": 0.9,
+        "flags": [
+          "NO_EXIF"
+        ],
+        "raw_exif": {}
+      },
+      "phash": {
+        "score": 0.0,
+        "closest_match": "000428.jpg",
+        "hamming_distance": 18,
+        "reference_size": 2816,
+        "query_hash": "ee84c52cdcea85c3"
+      },
+      "ela": {
+        "score": 0.2,
+        "concentration": 4.0,
+        "ela_p95": 6.0,
+        "ela_p50": 2.0,
+        "ela_std": 1.753,
+        "ela_mean": 2.368,
+        "heatmap_path": null
+      }
+    },
+    "ai_footprint": {
+      "triggered": true,
+      "bump": 0.1,
+      "conditions_met": {
+        "no_exif": true,
+        "phash_zero": true,
+        "ela_zero_or_png": true
+      },
+      "file_extension": ".png",
+      "rule": "NO_EXIF + pHash=0 + (ELA=0 OR PNG) \u2192 +0.10"
+    },
+    "worst_image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+    "per_image": [
+      {
+        "image": "Gemini_Generated_Image_c29d45c29d45c29d.png",
+        "fraud_score": 0.625,
+        "flagged": true,
+        "flag_threshold": 0.5,
+        "weights": {
+          "exif": 0.55,
+          "phash": 0.3,
+          "ela": 0.15
+        },
+        "signals": {
+          "exif": {
+            "score": 0.9,
+            "flags": [
+              "NO_EXIF"
+            ],
+            "raw_exif": {}
+          },
+          "phash": {
+            "score": 0.0,
+            "closest_match": "000428.jpg",
+            "hamming_distance": 18,
+            "reference_size": 2816,
+            "query_hash": "ee84c52cdcea85c3"
+          },
+          "ela": {
+            "score": 0.2,
+            "concentration": 4.0,
+            "ela_p95": 6.0,
+            "ela_p50": 2.0,
+            "ela_std": 1.753,
+            "ela_mean": 2.368,
+            "heatmap_path": null
+          }
+        },
+        "ai_footprint": {
+          "triggered": true,
+          "bump": 0.1,
+          "conditions_met": {
+            "no_exif": true,
+            "phash_zero": true,
+            "ela_zero_or_png": true
+          },
+          "file_extension": ".png",
+          "rule": "NO_EXIF + pHash=0 + (ELA=0 OR PNG) \u2192 +0.10"
+        }
+      },
+      {
+        "image": "Gemini_Generated_Image_log54zlog54zlog5.png",
+        "fraud_score": 0.625,
+        "flagged": true,
+        "flag_threshold": 0.5,
+        "weights": {
+          "exif": 0.55,
+          "phash": 0.3,
+          "ela": 0.15
+        },
+        "signals": {
+          "exif": {
+            "score": 0.9,
+            "flags": [
+              "NO_EXIF"
+            ],
+            "raw_exif": {}
+          },
+          "phash": {
+            "score": 0.0,
+            "closest_match": "003739.jpg",
+            "hamming_distance": 16,
+            "reference_size": 2816,
+            "query_hash": "bdc4862ce874cd9c"
+          },
+          "ela": {
+            "score": 0.2,
+            "concentration": 4.0,
+            "ela_p95": 6.0,
+            "ela_p50": 2.0,
+            "ela_std": 1.826,
+            "ela_mean": 2.477,
+            "heatmap_path": null
+          }
+        },
+        "ai_footprint": {
+          "triggered": true,
+          "bump": 0.1,
+          "conditions_met": {
+            "no_exif": true,
+            "phash_zero": true,
+            "ela_zero_or_png": true
+          },
+          "file_extension": ".png",
+          "rule": "NO_EXIF + pHash=0 + (ELA=0 OR PNG) \u2192 +0.10"
+        }
+      }
+    ]
+  },
+  "vehicle_consistency": {
+    "triggered": false,
+    "threshold": 0.8,
+    "image_count": 2,
+    "image_names": [
+      "Gemini_Generated_Image_c29d45c29d45c29d.png",
+      "Gemini_Generated_Image_log54zlog54zlog5.png"
+    ],
+    "min_similarity": 0.9103,
+    "pairwise_similarity": [
+      [
+        1.0,
+        0.9103
+      ],
+      [
+        0.9103,
+        1.0
+      ]
+    ],
+    "car_detected": [
+      true,
+      true
+    ],
+    "verdict": "all photos consistent with a single vehicle"
+  },
+  "severity_per_image_denominator": {
+    "Gemini_Generated_Image_c29d45c29d45c29d.png": "car_area",
+    "Gemini_Generated_Image_log54zlog54zlog5.png": "car_area"
+  },
+  "car_area_per_image_px": {
+    "Gemini_Generated_Image_c29d45c29d45c29d.png": 488655,
+    "Gemini_Generated_Image_log54zlog54zlog5.png": 470579
+  },
+  "aggregate_severity_override": {
+    "applied": true,
+    "aggregate_frac": 0.1787,
+    "unique_panels": 6,
+    "avg_stage1_conf": 0.6804,
+    "area_threshold": 0.15,
+    "panel_threshold": 5,
+    "confidence_threshold": 0.6,
+    "gates_passed": {
+      "area": true,
+      "panels": true,
+      "confidence": true
+    },
+    "promoted_indices": [
+      7,
+      6
+    ],
+    "rule": "aggregate damage AND unique panels AND avg Stage 1 confidence must all pass thresholds -> promote top detection per panel_group (max 2) to severity 4"
+  },
+  "stage4_dedup": {
+    "kept_count": 8,
+    "dropped_count": 4,
+    "dropped": [
+      {
+        "dropped_index": 2,
+        "dropped_class": "dent",
+        "kept_index": 0,
+        "panel_group_id": 1,
+        "reason": "lower yolo_conf (0.48) than detection 0 (0.61) on same panel and class"
+      },
+      {
+        "dropped_index": 5,
+        "dropped_class": "scratch",
+        "kept_index": 4,
+        "panel_group_id": 4,
+        "reason": "lower yolo_conf (0.35) than detection 4 (0.36) on same panel and class"
+      },
+      {
+        "dropped_index": 4,
+        "dropped_class": "scratch",
+        "kept_index": 8,
+        "panel_group_id": 4,
+        "reason": "lower yolo_conf (0.36) than detection 8 (0.48) on same panel and class"
+      },
+      {
+        "dropped_index": 10,
+        "dropped_class": "dent",
+        "kept_index": 0,
+        "panel_group_id": 1,
+        "reason": "lower yolo_conf (0.28) than detection 0 (0.61) on same panel and class"
+      }
+    ],
+    "rule": "within each panel_group, keep highest-confidence detection per yolo_class"
+  },
+  "base_estimated_cost_usd": 5164.38,
+  "compound_damage": {
+    "multiplier": 1.2,
+    "severe_panel_group_count": 2,
+    "severe_panel_group_ids": [
+      0,
+      3
+    ],
+    "rule": "2 severe panel groups -> x1.2, 3+ -> x1.5, else x1.0",
+    "trigger_severity": 4
+  },
+  "total_estimated_cost_usd": 6197.26,
+  "cost_uncertain": false,
+  "cost_meta": {
+    "fallback_annual_pct": 3.2,
+    "as_of_date": "2026-01-01",
+    "computed_on": "2026-08-04",
+    "years_elapsed": 0.589,
+    "region": "us_average",
+    "region_factor": 1.0,
+    "class_inflation": {
+      "scratch": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 23
+        }
+      },
+      "dent": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 23
+        }
+      },
+      "crack": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 23
+        }
+      },
+      "lamp broken": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 23
+        }
+      },
+      "glass shatter": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0277,
+        "total_factor": 1.0277,
+        "meta": {
+          "series_id": "CUSR0000SETD",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 440.175,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 452.383,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 23
+        }
+      },
+      "tire flat": {
+        "inflation_source": "fred_cache",
+        "inflation_factor": 1.0017,
+        "total_factor": 1.0017,
+        "meta": {
+          "series_id": "CUSR0000SETC",
+          "as_of_date": "2026-01-01",
+          "as_of_cpi": 186.92,
+          "as_of_cpi_actual_date": "2026-01-01",
+          "latest_cpi_date": "2026-05-01",
+          "latest_cpi": 187.247,
+          "cache_fetched_on": "2026-07-12",
+          "cache_age_days": 23
+        }
+      }
+    },
+    "adjusted_base_rates_usd": {
+      "scratch": 256.93,
+      "dent": 513.87,
+      "crack": 154.16,
+      "lamp broken": 411.09,
+      "glass shatter": 822.19,
+      "tire flat": 250.44
+    }
+  },
+  "total_cost_low_usd": 5172.9,
+  "total_cost_high_usd": 7221.61,
+  "cost_uncertainty": {
+    "k_final": 0.1653,
+    "k_raw": 0.1653,
+    "capped_at": 0.4,
+    "terms": {
+      "baseline": 0.05,
+      "image_area_fraction": 0.0,
+      "avg_stage1_uncertainty": 0.3196,
+      "yolo_stage1_disagreement_rate": 0.3333,
+      "non_fred_live_inflation_rate": 1.0
+    }
+  }
+}

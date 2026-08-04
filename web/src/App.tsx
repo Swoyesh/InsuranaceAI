@@ -35,7 +35,7 @@ export default function App() {
   }
 
   // Simulated ~5 sec pipeline delay so the StageProgress LED bar actually gets to shine.
-  async function runDemo(slug: 'heavy' | 'minor') {
+  async function runDemo(slug: 'heavy' | 'minor' | 'multi') {
     setStatus('analyzing')
     setError(null)
     try {
@@ -43,10 +43,14 @@ export default function App() {
         fetch(`${import.meta.env.BASE_URL}demo/${slug}.json`).then((r) => r.json()),
         new Promise((resolve) => setTimeout(resolve, 5000)),
       ])
-      setResult({
-        data: jsonRes,
-        overlays: [`${import.meta.env.BASE_URL}demo/${slug}_overlay.jpg`],
-      })
+      const base = import.meta.env.BASE_URL
+      // Multi-image demo has N overlays saved as <slug>_overlay_0.jpg … _N.jpg.
+      // Single-image demos still use the legacy <slug>_overlay.jpg path.
+      const overlays: string[] =
+        slug === 'multi'
+          ? Array.from({ length: jsonRes.image_count ?? 1 }, (_, i) => `${base}demo/${slug}_overlay_${i}.jpg`)
+          : [`${base}demo/${slug}_overlay.jpg`]
+      setResult({ data: jsonRes, overlays })
       setStatus('done')
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -76,28 +80,43 @@ export default function App() {
             </p>
             <UploadZone onSubmit={runAnalysis} disabled={status === 'analyzing'} />
 
-            {/* Demo buttons — for the hosted version where no backend is running */}
-            <div className="mt-5 flex items-center gap-3 border-t border-edge pt-4">
-              <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-500">
-                or try demo
-              </span>
-              <div className="h-px flex-1 bg-edge" />
-              <button
-                type="button"
-                onClick={() => runDemo('heavy')}
-                disabled={status === 'analyzing'}
-                className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Heavy damage
-              </button>
-              <button
-                type="button"
-                onClick={() => runDemo('minor')}
-                disabled={status === 'analyzing'}
-                className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Minor damage
-              </button>
+            {/* Demo buttons — hosted mode fallback */}
+            <div className="mt-5 rounded border border-sig-cyan/30 bg-sig-cyan/[0.04] p-4">
+              <div className="mb-2 flex items-center gap-2">
+                <span className="led live" />
+                <span className="font-mono text-[11px] uppercase tracking-[0.22em] text-sig-cyan">
+                  or try a live demo
+                </span>
+              </div>
+              <p className="mb-3 text-[12.5px] leading-[1.55] text-ink-300">
+                No backend required — real pipeline output on three sample cases.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => runDemo('heavy')}
+                  disabled={status === 'analyzing'}
+                  className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Heavy damage
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runDemo('minor')}
+                  disabled={status === 'analyzing'}
+                  className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Minor damage
+                </button>
+                <button
+                  type="button"
+                  onClick={() => runDemo('multi')}
+                  disabled={status === 'analyzing'}
+                  className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Multi-angle claim
+                </button>
+              </div>
             </div>
           </div>
 
@@ -107,7 +126,7 @@ export default function App() {
             {(status === 'analyzing' || (status === 'done' && !result)) && (
               <StageProgress active={status === 'analyzing'} done={false} />
             )}
-            {status === 'error' && <StateError message={error ?? 'unknown error'} />}
+            {status === 'error' && <StateError message={error ?? 'unknown error'} onDemo={runDemo} />}
             {status === 'done' && result && (
               <div className="grid gap-4">
                 <StageProgress active={false} done={true} />
@@ -192,7 +211,11 @@ function StatePlaceholder() {
   )
 }
 
-function StateError({ message }: { message: string }) {
+function StateError({ message, onDemo }: { message: string; onDemo: (slug: 'heavy' | 'minor' | 'multi') => void }) {
+  // Backend unreachable in the hosted build → nudge users toward the demo cases.
+  const looksNetwork =
+    /404|failed to fetch|networkerror|network error|econnrefused|load failed/i.test(message)
+
   return (
     <div className="panel border-sig-red/60 p-5">
       <div className="mb-2 flex items-center gap-2">
@@ -201,9 +224,46 @@ function StateError({ message }: { message: string }) {
           Analysis failed
         </span>
       </div>
-      <pre className="overflow-auto whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-ink-100">
+      <pre className="mb-4 overflow-auto whitespace-pre-wrap font-mono text-[11.5px] leading-relaxed text-ink-100">
         {message}
       </pre>
+
+      {looksNetwork && (
+        <div className="rounded border border-sig-cyan/40 bg-sig-cyan/[0.06] p-4">
+          <div className="mb-2 flex items-center gap-2">
+            <span className="led live" />
+            <span className="font-mono text-[11px] uppercase tracking-[0.22em] text-sig-cyan">
+              Backend unavailable — try a demo case
+            </span>
+          </div>
+          <p className="mb-3 text-[12.5px] leading-[1.55] text-ink-300">
+            The live pipeline isn't running on this environment. These three sample runs use real model output.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onDemo('heavy')}
+              className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan"
+            >
+              Heavy damage
+            </button>
+            <button
+              type="button"
+              onClick={() => onDemo('minor')}
+              className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan"
+            >
+              Minor damage
+            </button>
+            <button
+              type="button"
+              onClick={() => onDemo('multi')}
+              className="rounded border border-edge bg-panel px-3 py-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-ink-300 transition hover:border-sig-cyan hover:text-sig-cyan"
+            >
+              Multi-angle claim
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
