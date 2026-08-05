@@ -2,7 +2,32 @@
 
 Multi-stage computer vision pipeline that turns a photo of a damaged car into per-instance damage segments, a cross-validated damage type label, a class-normalized severity bucket, a USD cost estimate with a confidence-scaled uncertainty band, and a fraud-risk score across three orthogonal detection signals.
 
-**Status (Jul 23, 2026):** Full 6-stage pipeline shipped end-to-end. Production deployment (FastAPI + Gradio on HuggingFace Spaces) is the last remaining step.
+### 🔗 [Live demo → insurance-ai-lyart.vercel.app](https://insurance-ai-lyart.vercel.app/)
+
+The frontend runs three bundled demo cases (heavy damage, minor damage, multi-angle fraud rejection) against real pipeline output so recruiters see the full audit-style UI without needing a live backend. Uploading a fresh photo requires the backend to be running — that path is wired up but not currently deployed.
+
+**Watch it run:**
+
+<table>
+<tr>
+<td width="50%">
+
+https://github.com/Swoyesh/InsuranceAI/raw/main/docs/videos/full_single_car.mp4
+
+**Single-photo claim** — upload → 6-stage pipeline → cost estimate + fraud audit.
+
+</td>
+<td width="50%">
+
+https://github.com/Swoyesh/InsuranceAI/raw/main/docs/videos/different_cars.mp4
+
+**Fraud rejection** — two photos of *different* cars submitted as one claim. Vehicle-consistency hard gate fires, score forced to 1.0, verdict = REJECTED.
+
+</td>
+</tr>
+</table>
+
+**Status:** Full 6-stage pipeline + React frontend shipped. Backend can run locally (`python app.py`) or on a self-hosted VPS; hosted-tier free deploys are not currently viable (HF now paywalls CPU-basic; Cloud Run works but requires setup).
 
 - **Stage 1 — Multi-label damage classifier.** ResNet50, 6 sigmoid heads, focal BCE (γ=2). **Test macro-F1 = 0.862** on 374 held-out images.
 - **Stage 2 — Instance segmentation.** YOLOv8n-seg, 50 epochs on Colab T4. **Test mask mAP50-95 = 0.536**, box mAP50-95 = 0.559.

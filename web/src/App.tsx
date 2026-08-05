@@ -117,6 +117,43 @@ export default function App() {
                   Multi-angle claim
                 </button>
               </div>
+
+              <div className="mt-4 flex items-center gap-3">
+                <div className="h-px flex-1 bg-sig-cyan/20" />
+                <span className="font-mono text-[10px] uppercase tracking-[0.22em] text-sig-cyan/80">
+                  or watch it run
+                </span>
+                <div className="h-px flex-1 bg-sig-cyan/20" />
+              </div>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <figure>
+                  <video
+                    controls
+                    preload="none"
+                    poster={`${import.meta.env.BASE_URL}videos/poster_single.jpg`}
+                    className="w-full rounded border border-edge bg-chassis-2"
+                  >
+                    <source src={`${import.meta.env.BASE_URL}videos/full_single_car.mp4`} type="video/mp4" />
+                  </video>
+                  <figcaption className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-500">
+                    Single-photo · full pipeline
+                  </figcaption>
+                </figure>
+                <figure>
+                  <video
+                    controls
+                    preload="none"
+                    poster={`${import.meta.env.BASE_URL}videos/poster_multi.png`}
+                    className="w-full rounded border border-edge bg-chassis-2"
+                  >
+                    <source src={`${import.meta.env.BASE_URL}videos/different_cars.mp4`} type="video/mp4" />
+                  </video>
+                  <figcaption className="mt-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-ink-500">
+                    Two different cars · fraud rejection
+                  </figcaption>
+                </figure>
+              </div>
             </div>
           </div>
 
